@@ -2,11 +2,12 @@
 
 import { useState } from "react";
 import dynamic from "next/dynamic";
-import HeroSlider from "./HeroSlider";
+import Image from "next/image";
 import CategoryGrid from "./CategoryGrid";
 import ProductGrid from "./ProductGrid";
 import TestimonialsSection from "./TestimonialsSection";
 import { ProductWithVariants, Category, Banner, Testimonial } from "@/lib/supabase";
+import { sanitizeImageUrl } from "@/lib/imageHelper";
 import { DEFAULT_TESTIMONIALS } from "@/data/testimonials";
 import { Search, X } from "lucide-react";
 
@@ -62,6 +63,13 @@ export default function HomePageClient({ products, categories, banners, testimon
     (p) => p.is_sold_out || (p.stock !== null && p.stock !== undefined && p.stock <= 0)
   );
 
+  const promotion = banners.find((banner) => banner.is_active);
+  const promotionImage = sanitizeImageUrl(promotion?.image_url);
+  const campaignLink = promotion?.link_url?.trim();
+  const promotionHref = campaignLink && /^(?:\/(?![\/\\])|https?:\/\/[^/])/i.test(campaignLink)
+    ? campaignLink
+    : null;
+
   return (
     <>
       {/* 1. Paling Atas: 3D Eau de Parfum Showcase */}
@@ -74,21 +82,14 @@ export default function HomePageClient({ products, categories, banners, testimon
         serenity={products.find((product) => product.slug === "serenity-eau-de-parfum")}
       />
 
-      {/* 2. Judul "Katalog" */}
-      <div className="w-full bg-brandWhite pt-2 pb-5 sm:pt-4 sm:pb-7 text-center font-sans">
-        <h2 className="text-2xl sm:text-3xl md:text-4xl font-bold text-brandBlack tracking-tight font-sans">
-          Katalog
-        </h2>
+      <div className="flex justify-center bg-brandWhite px-4">
+        <a href="#koleksi" className="inline-flex min-h-11 items-center justify-center rounded-full border border-brandBorder px-5 text-sm font-semibold text-brandBlack hover:bg-[var(--background-secondary)]">
+          Lihat Best Seller
+        </a>
       </div>
 
-      {/* 3. Gambar Besar (Full-Width Hero Banner Slider) */}
-      <HeroSlider banners={banners} />
-
-      {/* 4. Gambar Kecil Katalog Kategori (Links to /categories/[slug]) */}
-      <CategoryGrid categories={categories} />
-
       {/* Best Seller & Catalog Section */}
-      <section id="koleksi" className="max-w-7xl mx-auto px-4 sm:px-6 md:px-8 pt-10 md:pt-16 pb-6 scroll-mt-20 bg-brandWhite font-sans">
+      <section id="koleksi" className="max-w-7xl mx-auto px-4 sm:px-6 md:px-8 pt-8 md:pt-12 pb-10 md:pb-14 scroll-mt-20 bg-brandWhite font-sans">
         <div className="flex flex-col items-center justify-center space-y-4 mb-8 md:mb-12 text-center">
           <h2 className="text-2xl sm:text-3xl md:text-4xl font-bold text-brandBlack tracking-tight font-sans">
             {normalizedQuery ? "Hasil Pencarian" : "Best Seller"}
@@ -141,9 +142,29 @@ export default function HomePageClient({ products, categories, banners, testimon
         )}
       </section>
 
-      {/* Testimonials / Rating Section (Tepat di bawah Best Seller ketika tidak sedang melakukan pencarian) */}
-      {!normalizedQuery && (
-        <TestimonialsSection testimonials={testimonials || DEFAULT_TESTIMONIALS} />
+      <section aria-labelledby="kategori-heading" className="bg-brandWhite pb-4 sm:pb-6">
+        <h2 id="kategori-heading" className="mb-4 px-4 text-center text-2xl font-bold tracking-tight text-brandBlack sm:text-3xl md:text-4xl">
+          Belanja per Kategori
+        </h2>
+        <CategoryGrid categories={categories} />
+      </section>
+
+      {promotionImage && (
+        <section aria-label="Promo Al Parfume" className="mx-auto max-w-7xl px-4 pb-8 sm:px-6 md:px-8 md:pb-12">
+          <Image
+            src={promotionImage}
+            alt={promotion?.title || "Promo Al Parfume"}
+            width={1280}
+            height={720}
+            sizes="(min-width: 1280px) 1216px, 100vw"
+            className="h-auto w-full rounded-2xl"
+          />
+          {promotionHref && (
+            <a href={promotionHref} className="mt-3 inline-flex min-h-11 items-center rounded-full border border-brandBorder px-5 text-sm font-semibold hover:bg-[var(--background-secondary)]">
+              Lihat Penawaran
+            </a>
+          )}
+        </section>
       )}
 
       {/* Separator / Sekat Stok Habis */}
@@ -163,6 +184,10 @@ export default function HomePageClient({ products, categories, banners, testimon
         <section className="max-w-7xl mx-auto px-4 sm:px-6 md:px-8 pb-16 md:pb-24 bg-brandWhite font-sans">
           <ProductGrid products={soldOutProducts} />
         </section>
+      )}
+
+      {!normalizedQuery && (
+        <TestimonialsSection testimonials={testimonials || DEFAULT_TESTIMONIALS} />
       )}
     </>
   );

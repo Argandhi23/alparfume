@@ -1693,7 +1693,7 @@ export default function Perfume3DShowcase({
     <section
       id="parfum-3d-showcase"
       aria-label="Galeri Botol 3D Eau de Parfum"
-      className="relative w-full overflow-hidden bg-brandWhite pt-6 pb-10 sm:pt-10 sm:pb-16 md:pt-12 md:pb-20 select-none"
+      className="relative w-full overflow-hidden bg-brandWhite pt-6 pb-4 sm:pt-10 sm:pb-6 md:pt-12 select-none"
     >
       <div
         ref={stageRef}
