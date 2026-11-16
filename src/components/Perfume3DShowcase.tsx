@@ -11,13 +11,16 @@ import React, {
   useRef,
   useState,
 } from "react";
+import Image from "next/image";
 import Link from "next/link";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useRouter } from "next/navigation";
 import * as THREE from "three";
 import { Canvas, ThreeEvent, useFrame, useThree } from "@react-three/fiber";
 import { Decal, Float, Ring, Text, useTexture } from "@react-three/drei";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import type { ProductWithVariants } from "@/lib/supabase";
+import { parseProductImages } from "@/lib/imageHelper";
 
 // ============================================================================
 // TYPES & PRODUCT CONFIGURATIONS (EAU DE PARFUM 50ML COLLECTION)
@@ -122,7 +125,7 @@ function checkWebGLSupport(): boolean {
 }
 
 interface WebGLErrorBoundaryProps {
-  fallback: ReactNode;
+  onError: () => void;
   children: ReactNode;
 }
 
@@ -145,11 +148,12 @@ class WebGLErrorBoundary extends Component<
 
   componentDidCatch(error: Error, info: ErrorInfo) {
     console.warn("3D WebGL Showcase fallback activated:", error.message, info);
+    this.props.onError();
   }
 
   render() {
     if (this.state.hasError) {
-      return this.props.fallback;
+      return null;
     }
     return this.props.children;
   }
@@ -1086,6 +1090,7 @@ interface CarouselSceneProps {
   maxDragDistRef: React.MutableRefObject<number>;
   globalUseDecal: boolean;
   onSelectBottle: (item: Perfume3DItemConfig, index: number) => void;
+  onActiveIndexChange: (index: number) => void;
 }
 
 function PerfumeCarouselScene({
@@ -1098,7 +1103,10 @@ function PerfumeCarouselScene({
   maxDragDistRef,
   globalUseDecal,
   onSelectBottle,
+  onActiveIndexChange,
 }: CarouselSceneProps) {
+  const lastIndexRef = useRef(-1);
+
   useFrame((_, delta) => {
     const dt = Math.min(delta, 0.05);
     const total = Math.max(1, items.length);
@@ -1129,6 +1137,12 @@ function PerfumeCarouselScene({
       lerpSpeed
     );
     scrollCurrentRef.current = next;
+
+    const activeIndex = THREE.MathUtils.euclideanModulo(Math.round(next), total);
+    if (activeIndex !== lastIndexRef.current) {
+      lastIndexRef.current = activeIndex;
+      onActiveIndexChange(activeIndex);
+    }
 
     const rawVelocity = (next - prev) / Math.max(dt, 0.008);
     scrollVelocityRef.current = THREE.MathUtils.lerp(
@@ -1168,6 +1182,27 @@ function PerfumeCarouselScene({
 // MAIN SHOWCASE COMPONENT (ALL 5 EAU DE PARFUM PRODUCTS, ULTRA LIGHTWEIGHT)
 // ============================================================================
 
+function ShowcaseProductPhoto({ item, name }: { item: Perfume3DItemConfig; name: string }) {
+  const catalogPhoto = parseProductImages(item.productData?.image_url)[0];
+  const [failedPhotos, setFailedPhotos] = useState<string[]>([]);
+  const photo = [catalogPhoto, item.fallbackImage].find((url) => url && !failedPhotos.includes(url));
+
+  return (
+    <div className="relative aspect-square w-full overflow-hidden rounded-lg bg-[var(--background-secondary)] lg:aspect-[4/3]">
+      {photo && (
+        <Image
+          src={photo}
+          alt={name}
+          fill
+          sizes="(min-width: 1024px) 360px, 38vw"
+          className="object-contain"
+          onError={() => setFailedPhotos((failed) => [...failed, photo])}
+        />
+      )}
+    </div>
+  );
+}
+
 export default function Perfume3DShowcase({
   products = [],
   merryKiss,
@@ -1179,7 +1214,8 @@ export default function Perfume3DShowcase({
   items: customItems,
 }: Perfume3DShowcaseProps) {
   const router = useRouter();
-  const [canRenderWebGL, setCanRenderWebGL] = useState(false);
+  const [canRenderWebGL, setCanRenderWebGL] = useState<boolean | null>(null);
+  const [activeIndex, setActiveIndex] = useState(0);
 
   const stageRef = useRef<HTMLDivElement>(null);
   const scrollTargetRef = useRef(0);
@@ -1566,7 +1602,7 @@ export default function Perfume3DShowcase({
 
   useEffect(() => {
     const el = stageRef.current;
-    if (!el) return;
+    if (!canRenderWebGL || !el) return;
 
     const handleWheel = (e: WheelEvent) => {
       const isHorizontalSwipe = Math.abs(e.deltaX) > Math.abs(e.deltaY) * 1.1;
@@ -1581,7 +1617,7 @@ export default function Perfume3DShowcase({
 
     el.addEventListener("wheel", handleWheel, { passive: false });
     return () => el.removeEventListener("wheel", handleWheel);
-  }, []);
+  }, [canRenderWebGL]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     isDraggingRef.current = false;
@@ -1670,80 +1706,118 @@ export default function Perfume3DShowcase({
     isDraggingRef.current = false;
   };
 
-  const fallbackView = (
-    <div className="flex h-full w-full items-center justify-center overflow-x-auto gap-6 px-6">
-      {showcaseItems.map((item) => (
-        <Link
-          key={item.id}
-          href={`/products/${item.slug}`}
-          className="flex flex-col items-center shrink-0 select-none group"
-        >
-          <img
-            src={item.fallbackImage}
-            alt={item.displayName || item.mainTitleTop}
-            className="h-64 w-64 rounded-2xl object-cover shadow-sm transition-transform duration-300 group-hover:scale-105"
-            loading="lazy"
-          />
-        </Link>
-      ))}
-    </div>
-  );
+  const activeItem = showcaseItems[activeIndex] ?? showcaseItems[0];
+  const activeName = activeItem.displayName || activeItem.productData?.name || activeItem.mainTitleTop;
+
+  const moveSelection = (step: number) => {
+    inertiaVelocityRef.current = 0;
+    const next = Math.round(scrollTargetRef.current) + step;
+    scrollTargetRef.current = next;
+
+    if (!canRenderWebGL) {
+      scrollCurrentRef.current = next;
+      setActiveIndex(THREE.MathUtils.euclideanModulo(next, showcaseItems.length));
+    }
+  };
 
   return (
     <section
       id="parfum-3d-showcase"
-      aria-label="Galeri Botol 3D Eau de Parfum"
-      className="relative w-full overflow-hidden bg-brandWhite pt-6 pb-4 sm:pt-10 sm:pb-6 md:pt-12 select-none"
+      aria-label="Koleksi Eau de Parfum"
+      className="mx-auto w-full max-w-[1440px] px-4 pt-4 pb-6 sm:px-6 lg:px-10 lg:pt-8"
     >
-      <div
-        ref={stageRef}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerUp}
-        className="relative z-10 h-[480px] sm:h-[560px] md:h-[620px] w-full cursor-grab active:cursor-grabbing touch-pan-y"
-      >
-        {canRenderWebGL ? (
-          <WebGLErrorBoundary fallback={fallbackView}>
-            <Canvas
-              dpr={[1, 1.5]}
-              camera={{ position: [0, 0.08, 7.4], fov: 35 }}
-              gl={{
-                antialias: true,
-                alpha: true,
-                powerPreference: "default",
-                stencil: false,
-                depth: true,
-              }}
-              onCreated={({ gl }) => {
-                // Cegah Chrome memblokir domain jika terjadi context loss sementara
-                const canvasEl = gl.domElement;
-                const handleContextLost = (event: Event) => {
-                  event.preventDefault();
-                };
-                canvasEl.addEventListener(
-                  "webglcontextlost",
-                  handleContextLost,
-                  false
-                );
-              }}
+      <div className={canRenderWebGL !== false ? "lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,360px)] lg:items-center lg:gap-8" : ""}>
+        {canRenderWebGL !== false && (
+          <div className="min-w-0">
+            <div
+              ref={stageRef}
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerUp}
+              onPointerCancel={handlePointerUp}
+              className="relative h-[360px] w-full touch-pan-y select-none overflow-hidden cursor-grab active:cursor-grabbing sm:h-[440px] lg:h-[520px] xl:h-[580px]"
             >
-              <PerfumeCarouselScene
-                items={showcaseItems}
-                scrollTargetRef={scrollTargetRef}
-                scrollCurrentRef={scrollCurrentRef}
-                scrollVelocityRef={scrollVelocityRef}
-                inertiaVelocityRef={inertiaVelocityRef}
-                isDraggingRef={isDraggingRef}
-                maxDragDistRef={maxDragDistRef}
-                globalUseDecal={useDecal}
-                onSelectBottle={handleSelectBottle}
-              />
-            </Canvas>
-          </WebGLErrorBoundary>
-        ) : (
-          fallbackView
+              {canRenderWebGL && (
+                <WebGLErrorBoundary onError={() => {
+                  scrollTargetRef.current = Math.round(scrollCurrentRef.current);
+                  setCanRenderWebGL(false);
+                }}>
+                  <Canvas
+                    dpr={[1, 1.5]}
+                    camera={{ position: [0, 0.08, 7.4], fov: 35 }}
+                    gl={{
+                      antialias: true,
+                      alpha: true,
+                      powerPreference: "default",
+                      stencil: false,
+                      depth: true,
+                    }}
+                    onCreated={({ gl }) => {
+                      // Cegah Chrome memblokir domain jika terjadi context loss sementara
+                      const canvasEl = gl.domElement;
+                      const handleContextLost = (event: Event) => {
+                        event.preventDefault();
+                      };
+                      canvasEl.addEventListener(
+                        "webglcontextlost",
+                        handleContextLost,
+                        false
+                      );
+                    }}
+                  >
+                    <PerfumeCarouselScene
+                      items={showcaseItems}
+                      scrollTargetRef={scrollTargetRef}
+                      scrollCurrentRef={scrollCurrentRef}
+                      scrollVelocityRef={scrollVelocityRef}
+                      inertiaVelocityRef={inertiaVelocityRef}
+                      isDraggingRef={isDraggingRef}
+                      maxDragDistRef={maxDragDistRef}
+                      globalUseDecal={useDecal}
+                      onSelectBottle={handleSelectBottle}
+                      onActiveIndexChange={setActiveIndex}
+                    />
+                  </Canvas>
+                </WebGLErrorBoundary>
+              )}
+            </div>
+          </div>
         )}
+
+        <div className="mx-auto w-full max-w-xl lg:max-w-[360px]">
+          <div id="showcase-product" className="grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] items-center gap-4 rounded-xl border border-brandBorder p-4 sm:gap-6 lg:block lg:p-5">
+            <ShowcaseProductPhoto key={activeItem.id} item={activeItem} name={activeName} />
+            <div className="min-w-0 lg:mt-4">
+              <p className="text-xs text-[var(--text-muted)]">Eau de Parfum · {activeItem.volumeLabel}</p>
+              <h2 aria-live="polite" className="mt-1 text-xl font-bold tracking-tight text-brandBlack sm:text-2xl lg:text-3xl">
+                {activeName}
+              </h2>
+              <p className="mt-2 text-sm text-[var(--text-muted)]">
+                {activeItem.scentNotes.slice(0, 3).join(" · ")}
+              </p>
+              <Link
+                href={`/products/${activeItem.slug}`}
+                className="mt-3 inline-flex min-h-11 items-center rounded-full bg-brandBlack px-4 text-sm font-semibold text-brandWhite hover:opacity-80"
+              >
+                Lihat Detail
+              </Link>
+            </div>
+          </div>
+
+          {showcaseItems.length > 1 && (
+            <div className="mt-2 flex items-center justify-center gap-3">
+              <button type="button" onClick={() => moveSelection(-1)} aria-label="Parfum sebelumnya" aria-controls="showcase-product" className="inline-flex size-11 items-center justify-center rounded-full border border-brandBorder hover:bg-[var(--background-secondary)]">
+                <ChevronLeft size={18} aria-hidden="true" />
+              </button>
+              <span className="text-xs tabular-nums text-[var(--text-muted)]">
+                {activeIndex + 1} / {showcaseItems.length}
+              </span>
+              <button type="button" onClick={() => moveSelection(1)} aria-label="Parfum berikutnya" aria-controls="showcase-product" className="inline-flex size-11 items-center justify-center rounded-full border border-brandBorder hover:bg-[var(--background-secondary)]">
+                <ChevronRight size={18} aria-hidden="true" />
+              </button>
+            </div>
+          )}
+        </div>
       </div>
     </section>
   );

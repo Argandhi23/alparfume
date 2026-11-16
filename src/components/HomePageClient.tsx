@@ -82,12 +82,6 @@ export default function HomePageClient({ products, categories, banners, testimon
         serenity={products.find((product) => product.slug === "serenity-eau-de-parfum")}
       />
 
-      <div className="flex justify-center bg-brandWhite px-4">
-        <a href="#koleksi" className="inline-flex min-h-11 items-center justify-center rounded-full border border-brandBorder px-5 text-sm font-semibold text-brandBlack hover:bg-[var(--background-secondary)]">
-          Lihat Best Seller
-        </a>
-      </div>
-
       {/* Best Seller & Catalog Section */}
       <section id="koleksi" className="max-w-7xl mx-auto px-4 sm:px-6 md:px-8 pt-8 md:pt-12 pb-10 md:pb-14 scroll-mt-20 bg-brandWhite font-sans">
         <div className="flex flex-col items-center justify-center space-y-4 mb-8 md:mb-12 text-center">
