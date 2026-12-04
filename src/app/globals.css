@@ -24,6 +24,13 @@
 
   --logo-filter: brightness(0) invert(1);
   --partner-logo-filter: brightness(0) invert(1);
+
+  /* PYNEST 3D detail viewer stage tokens (instant data-theme sync, zero transition lag) */
+  --pynest-stage-bg: #f7f7f5;
+  --pynest-stage-editorial-bg: #fbf9f4;
+  --pynest-stage-halo: radial-gradient(ellipse 65% 70% at 50% 48%, rgba(255, 255, 255, 0.96) 0%, rgba(246, 245, 242, 0.35) 68%, rgba(245, 245, 245, 0) 100%);
+  --pynest-stage-editorial-halo: radial-gradient(ellipse 60% 68% at 50% 48%, rgba(238, 229, 202, 0.48) 0%, rgba(214, 185, 142, 0.15) 45%, rgba(255, 255, 255, 0) 76%);
+  --pynest-cue-color: rgba(38, 38, 38, 0.62);
 }
 
 [data-theme="dark"] {
@@ -48,6 +55,12 @@
 
   --logo-filter: brightness(0) invert(1);
   --partner-logo-filter: brightness(0) invert(1);
+
+  --pynest-stage-bg: #131210;
+  --pynest-stage-editorial-bg: #131210;
+  --pynest-stage-halo: radial-gradient(ellipse 56% 68% at 50% 47%, rgba(235, 224, 198, 0.78) 0%, rgba(196, 173, 134, 0.34) 44%, rgba(92, 62, 32, 0.12) 68%, rgba(18, 14, 10, 0) 88%);
+  --pynest-stage-editorial-halo: radial-gradient(ellipse 56% 68% at 50% 47%, rgba(235, 224, 198, 0.78) 0%, rgba(196, 173, 134, 0.34) 44%, rgba(92, 62, 32, 0.12) 68%, rgba(18, 14, 10, 0) 88%);
+  --pynest-cue-color: rgba(245, 245, 245, 0.72);
 }
 
 body {
@@ -55,6 +68,7 @@ body {
   background: var(--background);
   font-family: var(--font-plus-jakarta), sans-serif;
   overflow-x: hidden;
+  overflow-x: clip;
   transition: background-color 0.4s cubic-bezier(0.4, 0, 0.2, 1), color 0.4s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.4s cubic-bezier(0.4, 0, 0.2, 1);
 }
 

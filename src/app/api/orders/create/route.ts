@@ -102,7 +102,9 @@ export async function POST(request: NextRequest) {
       ];
     }
 
-    // Collect targeted product IDs, Slugs, and Names for optimized DB query
+    // Collect targeted product IDs (strict UUIDs only so CartItem composite IDs like "slug-50" never break Postgres UUID queries),
+    // Slugs, and Names for optimized DB query
+    const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     const targetSlugs = Array.from(new Set(
       rawItems
         .map((i) => String(i.productSlug || i.slug || i.product_slug || "").trim().toLowerCase())
@@ -111,7 +113,7 @@ export async function POST(request: NextRequest) {
     const targetIds = Array.from(new Set(
       rawItems
         .map((i) => String(i.productId || i.product_id || i.id || "").trim())
-        .filter(Boolean)
+        .filter((val) => uuidPattern.test(val))
     ));
     const targetNames = Array.from(new Set(
       rawItems
@@ -119,24 +121,72 @@ export async function POST(request: NextRequest) {
         .filter(Boolean)
     ));
 
-    // Fetch ONLY relevant products & variants for price verification
-    let productsQuery = serviceClient.from("products").select("*, product_variants(*)");
+    // Fetch matching products & variants for strict server-side price verification
+    const fetchedById = new Map<string, ProductWithVariants>();
+    const addFetchedRows = (rows: unknown[] | null) => {
+      if (!Array.isArray(rows)) return;
+      for (const row of rows) {
+        const prod = row as ProductWithVariants;
+        if (prod && prod.id) {
+          fetchedById.set(prod.id, prod);
+        }
+      }
+    };
 
-    if (targetIds.length > 0) {
-      productsQuery = productsQuery.in("id", targetIds);
-    } else if (targetSlugs.length > 0) {
-      productsQuery = productsQuery.in("slug", targetSlugs);
-    } else if (targetNames.length > 0) {
-      productsQuery = productsQuery.in("name", targetNames);
+    if (targetSlugs.length > 0) {
+      const { data, error } = await serviceClient
+        .from("products")
+        .select("*, product_variants(*)")
+        .in("slug", targetSlugs);
+      if (error) {
+        console.error("Error fetching products by slug in /api/orders/create:", error);
+        return NextResponse.json({ error: "Gagal memverifikasi harga produk di server" }, { status: 500 });
+      }
+      addFetchedRows(data);
     }
 
-    const { data: dbProducts } = await productsQuery;
+    if (targetIds.length > 0) {
+      const { data, error } = await serviceClient
+        .from("products")
+        .select("*, product_variants(*)")
+        .in("id", targetIds);
+      if (error) {
+        console.error("Error fetching products by id in /api/orders/create:", error);
+        return NextResponse.json({ error: "Gagal memverifikasi harga produk di server" }, { status: 500 });
+      }
+      addFetchedRows(data);
+    }
 
-    const productsList: ProductWithVariants[] = Array.isArray(dbProducts) ? dbProducts : [];
+    const hasUnmatchedByIdOrSlug = rawItems.some((item) => {
+      const rawItemId = String(item.productId || item.product_id || item.id || "").trim();
+      const itemId = uuidPattern.test(rawItemId) ? rawItemId : "";
+      const itemSlug = String(item.productSlug || item.slug || item.product_slug || "").trim().toLowerCase();
+      return !Array.from(fetchedById.values()).some(
+        (p) =>
+          (itemId && p.id === itemId) ||
+          (itemSlug && p.slug?.toLowerCase() === itemSlug)
+      );
+    });
+
+    if (targetNames.length > 0 && hasUnmatchedByIdOrSlug) {
+      const { data, error } = await serviceClient
+        .from("products")
+        .select("*, product_variants(*)")
+        .eq("is_active", true);
+      if (error) {
+        console.error("Error fetching active products for name lookup in /api/orders/create:", error);
+        return NextResponse.json({ error: "Gagal memverifikasi harga produk di server" }, { status: 500 });
+      }
+      addFetchedRows(data);
+    }
+
+    const productsList: ProductWithVariants[] = Array.from(fetchedById.values());
 
     // 2. Server-Side Price & Stock Verification per Item
     let serverSubtotal = 0;
     let totalItemQuantity = 0;
+    const requestedQtyByProduct = new Map<string, number>();
+    const requestedQtyByVariant = new Map<string, number>();
     const validatedItems: {
       productName: string;
       productSlug: string;
@@ -148,8 +198,10 @@ export async function POST(request: NextRequest) {
     }[] = [];
 
     for (const item of rawItems) {
-      const itemSlug = String(item.productSlug || item.slug || "").trim().toLowerCase();
-      const itemName = String(item.productName || item.name || cleanPayload.product_name || "").trim();
+      const rawItemId = String(item.productId || item.product_id || item.id || "").trim();
+      const itemId = uuidPattern.test(rawItemId) ? rawItemId : "";
+      const itemSlug = String(item.productSlug || item.slug || item.product_slug || "").trim().toLowerCase();
+      const itemName = String(item.productName || item.name || item.product_name || cleanPayload.product_name || "").trim();
       const isSampleProduct = itemName.toLowerCase().includes("sample") || itemSlug.includes("sample");
       const defaultSize = isSampleProduct ? 10 : 30;
       const rawSize = Number(item.sizeMl || item.size_ml);
@@ -163,74 +215,94 @@ export async function POST(request: NextRequest) {
       // Find matching product in database
       const matchedProduct = productsList.find(
         (p) =>
+          (itemId && p.id === itemId) ||
           (itemSlug && p.slug?.toLowerCase() === itemSlug) ||
-          (p.name && p.name.toLowerCase() === itemName.toLowerCase())
+          (itemName && p.name && p.name.toLowerCase() === itemName.toLowerCase())
       );
 
-      if (matchedProduct) {
-        // Guard 1: Reject inactive or sold-out products before order creation
-        if (matchedProduct.is_active === false || matchedProduct.is_sold_out === true) {
-          return NextResponse.json(
-            { error: `Maaf, produk "${matchedProduct.name}" sedang habis (Sold Out).` },
-            { status: 400 }
-          );
-        }
+      if (!matchedProduct) {
+        return NextResponse.json(
+          { error: `Produk "${itemName || itemSlug || "tidak dikenal"}" tidak ditemukan di katalog.` },
+          { status: 400 }
+        );
+      }
 
-        if (typeof matchedProduct.stock === "number" && matchedProduct.stock < itemQty) {
-          return NextResponse.json(
-            {
-              error:
-                matchedProduct.stock <= 0
-                  ? `Maaf, stok untuk produk "${matchedProduct.name}" sudah habis.`
-                  : `Maaf, stok untuk produk "${matchedProduct.name}" hanya tersisa ${matchedProduct.stock} pcs.`,
-            },
-            { status: 400 }
-          );
-        }
+      // Guard 1: Reject inactive or sold-out products before order creation
+      if (matchedProduct.is_active === false || matchedProduct.is_sold_out === true) {
+        return NextResponse.json(
+          { error: `Maaf, produk "${matchedProduct.name}" sedang habis (Sold Out).` },
+          { status: 400 }
+        );
+      }
 
-        if (matchedProduct.product_variants && matchedProduct.product_variants.length > 0) {
-          // Prefer exact size match; otherwise pick closest size (preferring higher price on tie to prevent underpricing)
-          const exactVariant = matchedProduct.product_variants.find(
-            (v) => Number(v.size_ml) === itemSize
-          );
-          const closestVariant = [...matchedProduct.product_variants].sort((a, b) => {
-            const diffA = Math.abs(Number(a.size_ml) - itemSize);
-            const diffB = Math.abs(Number(b.size_ml) - itemSize);
-            if (diffA !== diffB) return diffA - diffB;
-            return (Number(b.price) || 0) - (Number(a.price) || 0);
-          })[0];
+      const cumulativeProductQty = (requestedQtyByProduct.get(matchedProduct.id) || 0) + itemQty;
+      requestedQtyByProduct.set(matchedProduct.id, cumulativeProductQty);
 
-          const matchedVariant = exactVariant || closestVariant;
+      const productStock =
+        matchedProduct.stock !== null && matchedProduct.stock !== undefined
+          ? Number(matchedProduct.stock)
+          : null;
+      if (productStock !== null && Number.isFinite(productStock) && productStock < cumulativeProductQty) {
+        return NextResponse.json(
+          {
+            error:
+              productStock <= 0
+                ? `Maaf, stok untuk produk "${matchedProduct.name}" sudah habis.`
+                : `Maaf, stok untuk produk "${matchedProduct.name}" hanya tersisa ${productStock} pcs.`,
+          },
+          { status: 400 }
+        );
+      }
 
-          if (matchedVariant) {
-            if (typeof matchedVariant.stock === "number" && matchedVariant.stock < itemQty) {
-              return NextResponse.json(
-                {
-                  error:
-                    matchedVariant.stock <= 0
-                      ? `Maaf, varian "${matchedProduct.name}" (${matchedVariant.size_ml}ml) sedang habis.`
-                      : `Maaf, stok "${matchedProduct.name}" (${matchedVariant.size_ml}ml) hanya tersisa ${matchedVariant.stock} pcs.`,
-                },
-                { status: 400 }
-              );
-            }
+      if (matchedProduct.product_variants && matchedProduct.product_variants.length > 0) {
+        // Prefer exact size match; otherwise pick closest size (preferring higher price on tie to prevent underpricing)
+        const exactVariant = matchedProduct.product_variants.find(
+          (v) => Number(v.size_ml) === itemSize
+        );
+        const closestVariant = [...matchedProduct.product_variants].sort((a, b) => {
+          const diffA = Math.abs(Number(a.size_ml) - itemSize);
+          const diffB = Math.abs(Number(b.size_ml) - itemSize);
+          if (diffA !== diffB) return diffA - diffB;
+          return (Number(b.price) || 0) - (Number(a.price) || 0);
+        })[0];
 
-            if (typeof matchedVariant.price === "number" && matchedVariant.price > 0) {
-              matchedUnitPrice = matchedVariant.price;
-            }
-            matchedVariantId = matchedVariant.id;
-            resolvedSizeMl = Number(matchedVariant.size_ml) || itemSize;
+        const matchedVariant = exactVariant || closestVariant;
+
+        if (matchedVariant) {
+          const cumulativeVariantQty = (requestedQtyByVariant.get(matchedVariant.id) || 0) + itemQty;
+          requestedQtyByVariant.set(matchedVariant.id, cumulativeVariantQty);
+
+          const variantStock =
+            matchedVariant.stock !== null && matchedVariant.stock !== undefined
+              ? Number(matchedVariant.stock)
+              : null;
+          if (variantStock !== null && Number.isFinite(variantStock) && variantStock < cumulativeVariantQty) {
+            return NextResponse.json(
+              {
+                error:
+                  variantStock <= 0
+                    ? `Maaf, varian "${matchedProduct.name}" (${matchedVariant.size_ml}ml) sedang habis.`
+                    : `Maaf, stok "${matchedProduct.name}" (${matchedVariant.size_ml}ml) hanya tersisa ${variantStock} pcs.`,
+              },
+              { status: 400 }
+            );
           }
+
+          const variantPrice = Number(matchedVariant.price);
+          if (Number.isFinite(variantPrice) && variantPrice > 0) {
+            matchedUnitPrice = variantPrice;
+          }
+          matchedVariantId = matchedVariant.id;
+          resolvedSizeMl = Number(matchedVariant.size_ml) || itemSize;
         }
       }
 
-      // Safety fallback if product/variant had no price in DB
-      if (matchedUnitPrice <= 0) {
-        if (isSampleProduct || resolvedSizeMl <= 15) matchedUnitPrice = 25000;
-        else if (resolvedSizeMl === 30) matchedUnitPrice = 45000;
-        else if (resolvedSizeMl === 50) matchedUnitPrice = 75000;
-        else if (resolvedSizeMl === 100) matchedUnitPrice = 135000;
-        else matchedUnitPrice = 45000;
+      // Zero-Trust: never fall back to hardcoded legacy prices (e.g. Rp75.000 for 50ml)
+      if (!Number.isFinite(matchedUnitPrice) || matchedUnitPrice <= 0) {
+        return NextResponse.json(
+          { error: `Harga varian untuk produk "${matchedProduct.name}" belum tersedia.` },
+          { status: 400 }
+        );
       }
 
       const itemTotal = matchedUnitPrice * itemQty;
@@ -238,8 +310,8 @@ export async function POST(request: NextRequest) {
       totalItemQuantity += itemQty;
 
       validatedItems.push({
-        productName: matchedProduct?.name || itemName,
-        productSlug: matchedProduct?.slug || itemSlug,
+        productName: matchedProduct.name,
+        productSlug: matchedProduct.slug,
         sizeMl: resolvedSizeMl,
         quantity: itemQty,
         price: matchedUnitPrice,

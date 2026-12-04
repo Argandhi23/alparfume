@@ -1,6 +1,7 @@
 "use client";
 
 import React, { createContext, useContext, useEffect, useState } from "react";
+import { flushSync } from "react-dom";
 
 type Theme = "light" | "dark";
 
@@ -32,9 +33,11 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     if (typeof document !== "undefined" && (document as any).startViewTransition) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       (document as any).startViewTransition(() => {
-        setTheme(nextTheme);
         localStorage.setItem("theme", nextTheme);
         document.documentElement.setAttribute("data-theme", nextTheme);
+        flushSync(() => {
+          setTheme(nextTheme);
+        });
       });
     } else {
       setTheme(nextTheme);

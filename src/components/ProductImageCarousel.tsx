@@ -7,9 +7,16 @@ import { sanitizeImageUrl } from "@/lib/imageHelper";
 interface ProductImageCarouselProps {
   images: string[];
   productName: string;
+  imageFit?: "cover" | "contain";
+  sticky?: boolean;
 }
 
-export default function ProductImageCarousel({ images, productName }: ProductImageCarouselProps) {
+export default function ProductImageCarousel({
+  images,
+  productName,
+  imageFit = "cover",
+  sticky = true,
+}: ProductImageCarouselProps) {
   const [currentIndex, setCurrentIndex] = useState(0);
   const [userInteracted, setUserInteracted] = useState(false);
   const [failedIndexes, setFailedIndexes] = useState<Record<number, boolean>>({});
@@ -60,7 +67,7 @@ export default function ProductImageCarousel({ images, productName }: ProductIma
   };
 
   return (
-    <div className="space-y-4 md:sticky md:top-24">
+    <div className={sticky ? "space-y-4 md:sticky md:top-24" : "space-y-4"}>
       {/* Slide Canvas */}
       <div className="relative aspect-square w-full bg-[var(--background-secondary)] border border-[var(--border)] rounded-2xl overflow-hidden">
         {validImages.map((url, index) => {
@@ -83,7 +90,11 @@ export default function ProductImageCarousel({ images, productName }: ProductIma
                   priority={index === 0}
                   sizes="(max-width: 768px) 100vw, 50vw"
                   onError={() => handleImageError(index)}
-                  className="object-cover"
+                  className={
+                    imageFit === "contain"
+                      ? "object-contain p-4 sm:p-6"
+                      : "object-cover"
+                  }
                 />
               ) : (
                 <div className="w-full h-full flex flex-col items-center justify-center bg-[var(--background-secondary)] text-[var(--text-muted)] text-xs uppercase tracking-widest font-light p-4 text-center">
@@ -122,7 +133,11 @@ export default function ProductImageCarousel({ images, productName }: ProductIma
                     unoptimized
                     sizes="80px"
                     onError={() => handleImageError(index)}
-                    className="object-cover"
+                    className={
+                      imageFit === "contain"
+                        ? "object-contain p-1"
+                        : "object-cover"
+                    }
                   />
                 ) : (
                   <div className="w-full h-full flex items-center justify-center text-[10px] text-neutral-400 font-bold">
