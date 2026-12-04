@@ -28,11 +28,11 @@ export interface PynestShowcaseData {
 export const PYNEST_PREVIEW_SLUG = "pynest-extrait-de-parfume";
 
 export const PYNEST_SEQUENCE_CONFIG = {
-  frameCount: 204,
-  width: 720,
-  height: 1280,
+  frameCount: 509,
+  width: 576,
+  height: 1024,
   basePath: "/sequences/pynest",
-  version: "204f-v2",
+  version: "509f-60fps-v3",
 } as const;
 
 export function getPynestSequenceFrameUrl(index: number): string {

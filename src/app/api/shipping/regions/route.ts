@@ -3,10 +3,40 @@ import { checkRateLimit } from "@/lib/rateLimit";
 
 const API_KEY = process.env.RAJAONGKIR_API_KEY || "";
 const RAJAONGKIR_BASE = "https://api.rajaongkir.com/starter";
+const EMSIFA_BASE = "https://www.emsifa.com/api-wilayah-indonesia/api";
 
 interface EmsifaItem {
   id: string;
   name: string;
+}
+
+const REGION_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+const MAX_REGION_CACHE_ENTRIES = 600;
+const regionCache = new Map<string, { data: unknown; expiresAt: number }>();
+
+function getCachedRegion(key: string): unknown | null {
+  const entry = regionCache.get(key);
+  if (entry && entry.expiresAt > Date.now()) {
+    return entry.data;
+  }
+  if (entry) regionCache.delete(key);
+  return null;
+}
+
+function setCachedRegion(key: string, data: unknown): void {
+  if (regionCache.size >= MAX_REGION_CACHE_ENTRIES) {
+    const firstKey = regionCache.keys().next().value;
+    if (firstKey !== undefined) regionCache.delete(firstKey);
+  }
+  regionCache.set(key, { data, expiresAt: Date.now() + REGION_CACHE_TTL_MS });
+}
+
+function jsonWithRegionCache(data: unknown, cacheable = true) {
+  return NextResponse.json(data, {
+    headers: cacheable
+      ? { "Cache-Control": "public, max-age=86400, stale-while-revalidate=604800" }
+      : undefined,
+  });
 }
 
 // Fallback Indonesian Provinces (All 38 Provinces)
@@ -56,6 +86,26 @@ function capitalizeWords(str: string) {
     .join(" ");
 }
 
+async function fetchEmsifaProvinces(): Promise<EmsifaItem[] | null> {
+  const cached = getCachedRegion("emsifa:provinces") as EmsifaItem[] | null;
+  if (cached) return cached;
+  try {
+    const res = await fetch(`${EMSIFA_BASE}/provinces.json`, {
+      signal: AbortSignal.timeout(3000),
+      next: { revalidate: 86400 },
+    });
+    if (!res.ok) return null;
+    const data: EmsifaItem[] = await res.json();
+    if (Array.isArray(data) && data.length > 0) {
+      setCachedRegion("emsifa:provinces", data);
+      return data;
+    }
+  } catch {
+    // Fallback handled by caller
+  }
+  return null;
+}
+
 export async function GET(request: NextRequest) {
   const rateLimit = checkRateLimit(request, 60, 60 * 1000);
   if (!rateLimit.success) {
@@ -73,10 +123,28 @@ export async function GET(request: NextRequest) {
     // 1. PROVINCES
     // -------------------------------------------------------------
     if (type === "provinces") {
-      // Level 1: Try RajaOngkir with strict 2.5s timeout if API_KEY is present
-      if (!API_KEY) {
-        console.warn("Shipping Regions API: RAJAONGKIR_API_KEY is missing. Skipping RajaOngkir and falling back to EMSIFA/Local Dataset.");
-      } else {
+      const cacheKey = "resp:provinces";
+      const cached = getCachedRegion(cacheKey);
+      if (cached) return jsonWithRegionCache(cached);
+
+      // Level 1: Fast EMSIFA Kemendagri API (50-250ms, matches subdistricts IDs natively)
+      const emsifaProvs = await fetchEmsifaProvinces();
+      if (emsifaProvs) {
+        const formatted = emsifaProvs.map(p => {
+          const formattedName = capitalizeWords(p.name);
+          return {
+            province_id: p.id,
+            province: formattedName,
+            id: p.id,
+            name: formattedName
+          };
+        });
+        setCachedRegion(cacheKey, formatted);
+        return jsonWithRegionCache(formatted);
+      }
+
+      // Level 2: Fallback to RajaOngkir Starter only if API_KEY is configured
+      if (API_KEY) {
         try {
           const res = await fetch(`${RAJAONGKIR_BASE}/province`, {
             headers: { key: API_KEY },
@@ -93,51 +161,80 @@ export async function GET(request: NextRequest) {
                 id: String(p.province_id),
                 name: p.province
               }));
-              return NextResponse.json(formatted);
+              setCachedRegion(cacheKey, formatted);
+              return jsonWithRegionCache(formatted);
             }
           }
         } catch {
-          // RajaOngkir failed or timed out, fallback to EMSIFA
+          // RajaOngkir failed or timed out
         }
-      }
-
-      // Level 2: Try EMSIFA API
-      try {
-        const res = await fetch("https://www.emsifa.com/api-wilayah-indonesia/api/provinces.json", {
-          signal: AbortSignal.timeout(3000),
-          next: { revalidate: 86400 }
-        });
-        if (res.ok) {
-          const data: EmsifaItem[] = await res.json();
-          if (Array.isArray(data) && data.length > 0) {
-            const formatted = data.map(p => {
-              const formattedName = capitalizeWords(p.name);
-              return {
-                province_id: p.id,
-                province: formattedName,
-                id: p.id,
-                name: formattedName
-              };
-            });
-            return NextResponse.json(formatted);
-          }
-        }
-      } catch {
-        // EMSIFA failed, fallback to local dataset
       }
 
       // Level 3: Offline Static Fallback
-      return NextResponse.json(FALLBACK_PROVINCES);
+      return jsonWithRegionCache(FALLBACK_PROVINCES, false);
     }
 
     // -------------------------------------------------------------
     // 2. CITIES / KABUPATEN
     // -------------------------------------------------------------
     else if (type === "cities" && (provinceId || provinceName)) {
-      // Level 1: Try RajaOngkir if provinceId is numeric
-      if (provinceId) {
+      const cacheKey = `resp:cities:${provinceId || ""}:${(provinceName || "").toLowerCase()}`;
+      const cached = getCachedRegion(cacheKey);
+      if (cached) return jsonWithRegionCache(cached);
+
+      // Level 1: Fast EMSIFA regencies (direct by 2-digit Kemendagri provinceId, or name match)
+      try {
+        let targetProvId = provinceId && /^\d{2}$/.test(provinceId) ? provinceId : null;
+
+        if (!targetProvId && provinceName) {
+          const provs = await fetchEmsifaProvinces();
+          if (provs) {
+            const matched = provs.find(p =>
+              p.id === provinceId ||
+              p.name.toLowerCase() === provinceName.toLowerCase() ||
+              capitalizeWords(p.name).toLowerCase() === provinceName.toLowerCase()
+            );
+            if (matched) targetProvId = matched.id;
+          }
+        }
+
+        if (targetProvId) {
+          const regRes = await fetch(`${EMSIFA_BASE}/regencies/${encodeURIComponent(targetProvId)}.json`, {
+            signal: AbortSignal.timeout(3000),
+            next: { revalidate: 86400 }
+          });
+
+          if (regRes.ok) {
+            const regData: EmsifaItem[] = await regRes.json();
+            if (Array.isArray(regData) && regData.length > 0) {
+              const formatted = regData.map(c => {
+                const isKota = c.name.toUpperCase().startsWith("KOTA ");
+                const typeName = isKota ? "Kota" : "Kabupaten";
+                const cleanCityName = c.name.replace(/^(KOTA|KABUPATEN)\s+/i, "").trim();
+                const formattedCityName = capitalizeWords(cleanCityName);
+
+                return {
+                  city_id: c.id,
+                  province_id: targetProvId,
+                  type: typeName,
+                  city_name: formattedCityName,
+                  id: c.id,
+                  name: `${typeName} ${formattedCityName}`,
+                };
+              });
+              setCachedRegion(cacheKey, formatted);
+              return jsonWithRegionCache(formatted);
+            }
+          }
+        }
+      } catch {
+        // EMSIFA regencies failed
+      }
+
+      // Level 2: Fallback to RajaOngkir Starter only if API_KEY is configured
+      if (API_KEY && provinceId) {
         try {
-          const res = await fetch(`${RAJAONGKIR_BASE}/city?province=${provinceId}`, {
+          const res = await fetch(`${RAJAONGKIR_BASE}/city?province=${encodeURIComponent(provinceId)}`, {
             headers: { key: API_KEY },
             signal: AbortSignal.timeout(2500),
             next: { revalidate: 86400 }
@@ -155,65 +252,13 @@ export async function GET(request: NextRequest) {
                 name: `${c.type} ${c.city_name}`,
                 postal_code: c.postal_code || ""
               }));
-              return NextResponse.json(formatted);
+              setCachedRegion(cacheKey, formatted);
+              return jsonWithRegionCache(formatted);
             }
           }
         } catch {
           // RajaOngkir failed or timed out
         }
-      }
-
-      // Level 2: Try EMSIFA regencies
-      try {
-        let targetProvId = provinceId;
-
-        // If targetProvId is not valid for EMSIFA or comes from RajaOngkir, match province by name
-        if (!targetProvId || provinceName) {
-          const provRes = await fetch("https://www.emsifa.com/api-wilayah-indonesia/api/provinces.json", {
-            signal: AbortSignal.timeout(2500),
-            next: { revalidate: 86400 }
-          });
-          if (provRes.ok) {
-            const provs: EmsifaItem[] = await provRes.json();
-            const matched = provs.find(p => 
-              p.id === provinceId || 
-              (provinceName && p.name.toLowerCase() === provinceName.toLowerCase()) ||
-              (provinceName && capitalizeWords(p.name).toLowerCase() === provinceName.toLowerCase())
-            );
-            if (matched) targetProvId = matched.id;
-          }
-        }
-
-        if (targetProvId) {
-          const regRes = await fetch(`https://www.emsifa.com/api-wilayah-indonesia/api/regencies/${targetProvId}.json`, {
-            signal: AbortSignal.timeout(3000),
-            next: { revalidate: 86400 }
-          });
-
-          if (regRes.ok) {
-            const regData: EmsifaItem[] = await regRes.json();
-            if (Array.isArray(regData) && regData.length > 0) {
-              const formatted = regData.map(c => {
-                const isKota = c.name.toUpperCase().startsWith("KOTA ");
-                const typeName = isKota ? "Kota" : "Kabupaten";
-                const cleanCityName = c.name.replace(/^(KOTA|KABUPATEN)\s+/i, "").trim();
-                const formattedCityName = capitalizeWords(cleanCityName);
-                
-                return {
-                  city_id: c.id,
-                  province_id: targetProvId,
-                  type: typeName,
-                  city_name: formattedCityName,
-                  id: c.id,
-                  name: `${typeName} ${formattedCityName}`,
-                };
-              });
-              return NextResponse.json(formatted);
-            }
-          }
-        }
-      } catch {
-        // EMSIFA regencies failed
       }
 
       // Level 3: Basic Fallback Regencies for major provinces
@@ -227,17 +272,21 @@ export async function GET(request: NextRequest) {
         { city_id: "7", province_id: provinceId || "32", type: "Kota", city_name: "Bandung", id: "7", name: "Kota Bandung" },
         { city_id: "8", province_id: provinceId || "33", type: "Kota", city_name: "Semarang", id: "8", name: "Kota Semarang" }
       ];
-      return NextResponse.json(sampleCities);
+      return jsonWithRegionCache(sampleCities, false);
     }
 
     // -------------------------------------------------------------
     // 3. SUBDISTRICTS / KECAMATAN
     // -------------------------------------------------------------
     else if (type === "subdistricts") {
-      // Level 1: Try Direct EMSIFA District lookup if cityId is an EMSIFA ID
-      if (cityId) {
+      const cacheKey = `resp:subdistricts:${cityId || ""}:${(provinceName || "").toLowerCase()}:${(cityName || "").toLowerCase()}`;
+      const cached = getCachedRegion(cacheKey);
+      if (cached) return jsonWithRegionCache(cached);
+
+      // Level 1: Direct EMSIFA District lookup when cityId is an EMSIFA 4-digit ID
+      if (cityId && /^\d{4}$/.test(cityId)) {
         try {
-          const distRes = await fetch(`https://www.emsifa.com/api-wilayah-indonesia/api/districts/${cityId}.json`, {
+          const distRes = await fetch(`${EMSIFA_BASE}/districts/${encodeURIComponent(cityId)}.json`, {
             signal: AbortSignal.timeout(3000),
             next: { revalidate: 86400 }
           });
@@ -248,7 +297,8 @@ export async function GET(request: NextRequest) {
                 id: d.id,
                 name: capitalizeWords(d.name)
               }));
-              return NextResponse.json(formatted);
+              setCachedRegion(cacheKey, formatted);
+              return jsonWithRegionCache(formatted);
             }
           }
         } catch {
@@ -256,32 +306,30 @@ export async function GET(request: NextRequest) {
         }
       }
 
-      // Level 2: Try EMSIFA matching via provinceName & cityName
+      // Level 2: EMSIFA matching via provinceName & cityName
       if (provinceName && cityName) {
         try {
-          const provRes = await fetch("https://www.emsifa.com/api-wilayah-indonesia/api/provinces.json", {
-            signal: AbortSignal.timeout(2500),
-            next: { revalidate: 86400 }
-          });
-          if (provRes.ok) {
-            const provData: EmsifaItem[] = await provRes.json();
-            const emsifaProv = provData.find(p => p.name.toLowerCase() === provinceName.toLowerCase() || capitalizeWords(p.name).toLowerCase() === provinceName.toLowerCase());
-            
+          const provData = await fetchEmsifaProvinces();
+          if (provData) {
+            const emsifaProv = provData.find(
+              p => p.name.toLowerCase() === provinceName.toLowerCase() || capitalizeWords(p.name).toLowerCase() === provinceName.toLowerCase()
+            );
+
             if (emsifaProv) {
-              const cityRes = await fetch(`https://www.emsifa.com/api-wilayah-indonesia/api/regencies/${emsifaProv.id}.json`, {
+              const cityRes = await fetch(`${EMSIFA_BASE}/regencies/${emsifaProv.id}.json`, {
                 signal: AbortSignal.timeout(2500),
                 next: { revalidate: 86400 }
               });
               if (cityRes.ok) {
                 const cityData: EmsifaItem[] = await cityRes.json();
-                const normalizedQueryCity = cityName.toLowerCase().replace(/^(kota|kabupaten)\s+/i, '').trim();
+                const normalizedQueryCity = cityName.toLowerCase().replace(/^(kota|kabupaten)\s+/i, "").trim();
                 const emsifaCity = cityData.find(c => {
-                  const normalizedTarget = c.name.toLowerCase().replace(/^(kota|kabupaten)\s+/i, '').trim();
+                  const normalizedTarget = c.name.toLowerCase().replace(/^(kota|kabupaten)\s+/i, "").trim();
                   return normalizedTarget === normalizedQueryCity;
                 });
 
                 if (emsifaCity) {
-                  const distRes = await fetch(`https://www.emsifa.com/api-wilayah-indonesia/api/districts/${emsifaCity.id}.json`, {
+                  const distRes = await fetch(`${EMSIFA_BASE}/districts/${emsifaCity.id}.json`, {
                     signal: AbortSignal.timeout(2500),
                     next: { revalidate: 86400 }
                   });
@@ -291,7 +339,8 @@ export async function GET(request: NextRequest) {
                       id: d.id,
                       name: capitalizeWords(d.name)
                     }));
-                    return NextResponse.json(formatted);
+                    setCachedRegion(cacheKey, formatted);
+                    return jsonWithRegionCache(formatted);
                   }
                 }
               }
@@ -310,15 +359,14 @@ export async function GET(request: NextRequest) {
         { id: "k4", name: "Kecamatan Barat" },
         { id: "k5", name: "Kecamatan Timur" }
       ];
-      return NextResponse.json(fallbackKecamatan);
+      return jsonWithRegionCache(fallbackKecamatan, false);
     }
 
     return NextResponse.json({ error: "Invalid parameters" }, { status: 400 });
   } catch (error) {
     console.error("Regions API Graceful Error:", error);
-    // Even in error state, return fallback provinces to never break the UI
     if (type === "provinces") {
-      return NextResponse.json(FALLBACK_PROVINCES);
+      return jsonWithRegionCache(FALLBACK_PROVINCES, false);
     }
     return NextResponse.json([]);
   }

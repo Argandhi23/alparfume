@@ -1,5 +1,3 @@
-"use client";
-
 import Link from "next/link";
 import Image from "next/image";
 
@@ -23,8 +21,8 @@ export default function Footer() {
               alt="Al Parfume"
               width={140}
               height={45}
+              loading="lazy"
               className="h-7 sm:h-8 w-auto object-contain logo-img"
-              priority
             />
           </Link>
 
@@ -92,8 +90,8 @@ export default function Footer() {
                 width={200}
                 height={75}
                 unoptimized
+                loading="lazy"
                 className="h-5 sm:h-6 w-auto max-w-[80px] object-contain partner-logo"
-                priority
               />
               <span
                 className="font-extrabold text-[11px] tracking-wider border-l pl-2.5"
@@ -122,8 +120,8 @@ export default function Footer() {
                 width={200}
                 height={70}
                 unoptimized
+                loading="lazy"
                 className="h-5 sm:h-6 w-auto max-w-[100px] object-contain hover:opacity-85 transition-opacity partner-logo"
-                priority
               />
               <Image
                 src="/images/partners/j&t-cargo-logo.png"
@@ -131,8 +129,8 @@ export default function Footer() {
                 width={200}
                 height={70}
                 unoptimized
+                loading="lazy"
                 className="h-5 sm:h-6 w-auto max-w-[95px] object-contain hover:opacity-85 transition-opacity partner-logo"
-                priority
               />
               <Image
                 src="/images/partners/jne-logo.png"
@@ -140,8 +138,8 @@ export default function Footer() {
                 width={150}
                 height={60}
                 unoptimized
+                loading="lazy"
                 className="h-5 sm:h-6 w-auto max-w-[70px] object-contain hover:opacity-85 transition-opacity partner-logo"
-                priority
               />
               <Image
                 src="/images/partners/id-express-logo.png"
@@ -149,8 +147,8 @@ export default function Footer() {
                 width={150}
                 height={120}
                 unoptimized
+                loading="lazy"
                 className="h-6 sm:h-7 w-auto max-w-[50px] object-contain hover:opacity-85 transition-opacity partner-logo"
-                priority
               />
               <Image
                 src="/images/partners/sicepat-7684x2048.png"
@@ -158,8 +156,8 @@ export default function Footer() {
                 width={250}
                 height={70}
                 unoptimized
+                loading="lazy"
                 className="h-5 sm:h-6 w-auto max-w-[100px] object-contain hover:opacity-85 transition-opacity partner-logo"
-                priority
               />
             </div>
           </div>

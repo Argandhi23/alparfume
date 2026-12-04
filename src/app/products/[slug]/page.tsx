@@ -15,7 +15,8 @@ import {
   isPynestProduct,
 } from "@/lib/extraitShowcase";
 
-export const revalidate = 300;
+export const dynamic = "force-static";
+export const revalidate = 60;
 
 interface ProductPageProps {
   params: Promise<{

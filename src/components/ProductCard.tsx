@@ -1,38 +1,45 @@
 "use client";
 
-import { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { formatRupiah } from "@/lib/whatsapp";
 import { ProductWithVariants } from "@/lib/supabase";
 import { sanitizeImageUrl } from "@/lib/imageHelper";
 
+function toTitleCase(str: string): string {
+  return str
+    .toLowerCase()
+    .split(" ")
+    .map((word) => (word === "pynest" ? "PYNEST" : word.charAt(0).toUpperCase() + word.slice(1)))
+    .join(" ");
+}
+
 interface ProductCardProps {
   product: ProductWithVariants;
 }
 
-export default function ProductCard({ product }: ProductCardProps) {
+function ProductCard({ product }: ProductCardProps) {
+  const displayImage = sanitizeImageUrl(product.image_url);
   const [imgError, setImgError] = useState(false);
 
-  const prices = product.product_variants?.map((v) => v.price) || [];
-  const minPrice = prices.length > 0 ? Math.min(...prices) : null;
+  useEffect(() => {
+    setImgError(false);
+  }, [displayImage]);
+
+  let minPrice: number | null = null;
+  if (product.product_variants && product.product_variants.length > 0) {
+    for (const v of product.product_variants) {
+      if (minPrice === null || v.price < minPrice) minPrice = v.price;
+    }
+  }
 
   const isSoldOut = product.is_sold_out || (product.stock !== undefined && product.stock !== null && product.stock <= 0);
   const isLowStock = !isSoldOut && (product.is_low_stock || (product.stock !== undefined && product.stock !== null && product.stock < 5));
 
-  const displayImage = sanitizeImageUrl(product.image_url);
-
-  const toTitleCase = (str: string) => {
-    return str
-      .toLowerCase()
-      .split(" ")
-      .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
-      .join(" ");
-  };
-
   return (
-    <Link 
-      href={`/products/${product.slug}`} 
+    <Link
+      href={`/products/${product.slug}`}
       className="group flex flex-col h-full bg-brandWhite rounded-2xl overflow-hidden hover:-translate-y-1 hover:scale-[1.01] shadow-sm hover:shadow-lg transition-all duration-500 ease-out relative no-underline border border-brandBorder/40"
     >
       <div className="relative aspect-square w-full bg-[var(--background-secondary)] overflow-hidden">
@@ -42,6 +49,7 @@ export default function ProductCard({ product }: ProductCardProps) {
             alt={product.name}
             fill
             unoptimized
+            loading="lazy"
             sizes="(max-width: 768px) 50vw, 33vw"
             onError={() => setImgError(true)}
             className={`object-cover group-hover:scale-105 transition-transform duration-700 ease-out ${
@@ -66,12 +74,12 @@ export default function ProductCard({ product }: ProductCardProps) {
           </div>
         ) : null}
       </div>
-      
+
       <div className="p-3.5 sm:p-5 pt-3 sm:pt-4 flex-grow flex flex-col justify-between gap-2.5 sm:gap-3">
         <h3 className="text-sm sm:text-base font-semibold text-brandBlack tracking-tight">
           {toTitleCase(product.name)}
         </h3>
-        
+
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5 sm:gap-0">
           <span className="text-xs sm:text-sm font-semibold text-[var(--foreground)]">
             {minPrice !== null ? formatRupiah(minPrice) : "Hubungi Kami"}
@@ -86,3 +94,5 @@ export default function ProductCard({ product }: ProductCardProps) {
     </Link>
   );
 }
+
+export default React.memo(ProductCard);

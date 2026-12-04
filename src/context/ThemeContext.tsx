@@ -1,6 +1,6 @@
 "use client";
 
-import React, { createContext, useContext, useEffect, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { flushSync } from "react-dom";
 
 type Theme = "light" | "dark";
@@ -16,38 +16,53 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [theme, setTheme] = useState<Theme>("light");
 
   useEffect(() => {
-    // Load theme from localStorage on mount
-    const savedTheme = localStorage.getItem("theme") as Theme | null;
-    if (savedTheme) {
-      setTheme(savedTheme);
-      document.documentElement.setAttribute("data-theme", savedTheme);
-    } else {
+    try {
+      const savedTheme = localStorage.getItem("theme");
+      if (savedTheme === "dark" || savedTheme === "light") {
+        setTheme(savedTheme);
+        document.documentElement.setAttribute("data-theme", savedTheme);
+      } else {
+        document.documentElement.setAttribute("data-theme", "light");
+      }
+    } catch {
       document.documentElement.setAttribute("data-theme", "light");
     }
   }, []);
 
-  const toggleTheme = () => {
-    const nextTheme = theme === "light" ? "dark" : "light";
-    
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    if (typeof document !== "undefined" && (document as any).startViewTransition) {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      (document as any).startViewTransition(() => {
-        localStorage.setItem("theme", nextTheme);
+  const toggleTheme = useCallback(() => {
+    setTheme((prevTheme) => {
+      const nextTheme: Theme = prevTheme === "light" ? "dark" : "light";
+      const applyTheme = () => {
+        try {
+          localStorage.setItem("theme", nextTheme);
+        } catch {
+          // Ignore private browsing errors
+        }
         document.documentElement.setAttribute("data-theme", nextTheme);
-        flushSync(() => {
-          setTheme(nextTheme);
+      };
+
+      if (typeof document !== "undefined" && typeof document.startViewTransition === "function") {
+        document.startViewTransition(() => {
+          applyTheme();
+          flushSync(() => {
+            setTheme(nextTheme);
+          });
         });
-      });
-    } else {
-      setTheme(nextTheme);
-      localStorage.setItem("theme", nextTheme);
-      document.documentElement.setAttribute("data-theme", nextTheme);
-    }
-  };
+        return prevTheme;
+      }
+
+      applyTheme();
+      return nextTheme;
+    });
+  }, []);
+
+  const value = useMemo<ThemeContextType>(
+    () => ({ theme, toggleTheme }),
+    [theme, toggleTheme]
+  );
 
   return (
-    <ThemeContext.Provider value={{ theme, toggleTheme }}>
+    <ThemeContext.Provider value={value}>
       {children}
     </ThemeContext.Provider>
   );

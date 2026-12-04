@@ -1,5 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import { checkRateLimit } from "@/lib/rateLimit";
 import { validateServerCourierCost } from "@/lib/shippingTariff";
 import { buildOrderConfirmationMessage, sendFonnteMessage } from "@/lib/whatsappGateway";
@@ -133,29 +133,31 @@ export async function POST(request: NextRequest) {
       }
     };
 
-    if (targetSlugs.length > 0) {
-      const { data, error } = await serviceClient
-        .from("products")
-        .select("*, product_variants(*)")
-        .in("slug", targetSlugs);
-      if (error) {
-        console.error("Error fetching products by slug in /api/orders/create:", error);
-        return NextResponse.json({ error: "Gagal memverifikasi harga produk di server" }, { status: 500 });
-      }
-      addFetchedRows(data);
-    }
+    const [slugRes, idRes] = await Promise.all([
+      targetSlugs.length > 0
+        ? serviceClient
+            .from("products")
+            .select("*, product_variants(*)")
+            .in("slug", targetSlugs)
+        : Promise.resolve({ data: null, error: null }),
+      targetIds.length > 0
+        ? serviceClient
+            .from("products")
+            .select("*, product_variants(*)")
+            .in("id", targetIds)
+        : Promise.resolve({ data: null, error: null }),
+    ]);
 
-    if (targetIds.length > 0) {
-      const { data, error } = await serviceClient
-        .from("products")
-        .select("*, product_variants(*)")
-        .in("id", targetIds);
-      if (error) {
-        console.error("Error fetching products by id in /api/orders/create:", error);
-        return NextResponse.json({ error: "Gagal memverifikasi harga produk di server" }, { status: 500 });
-      }
-      addFetchedRows(data);
+    if (slugRes.error) {
+      console.error("Error fetching products by slug in /api/orders/create:", slugRes.error);
+      return NextResponse.json({ error: "Gagal memverifikasi harga produk di server" }, { status: 500 });
     }
+    if (idRes.error) {
+      console.error("Error fetching products by id in /api/orders/create:", idRes.error);
+      return NextResponse.json({ error: "Gagal memverifikasi harga produk di server" }, { status: 500 });
+    }
+    addFetchedRows(slugRes.data);
+    addFetchedRows(idRes.data);
 
     const hasUnmatchedByIdOrSlug = rawItems.some((item) => {
       const rawItemId = String(item.productId || item.product_id || item.id || "").trim();
@@ -418,60 +420,68 @@ export async function POST(request: NextRequest) {
       console.error("Error inserting order_items into DB:", itemsErr);
     }
 
-    // 9. Send Automated WhatsApp Confirmation via Fonnte (Defensive & Non-Blocking)
-    let waStatusTag = "[WA: Belum Terkirim]";
-    try {
-      const originHeader = request.headers.get("origin") || request.headers.get("host") || "";
-      const originUrl = originHeader.startsWith("http") ? originHeader : originHeader ? `https://${originHeader}` : "https://alparfume.com";
+    // 9. Send Automated WhatsApp Confirmation via Fonnte in background via Next.js after()
+    // so customer reaches the QRIS / COD invoice page immediately without waiting on external Fonnte latency.
+    const originHeader = request.headers.get("origin") || request.headers.get("host") || "";
+    const originUrl = originHeader.startsWith("http")
+      ? originHeader
+      : originHeader
+      ? `https://${originHeader}`
+      : "https://alparfume.store";
 
-      const waMessage = buildOrderConfirmationMessage({
-        customerName: sanitizedCustomerName,
-        orderCode: createdOrder.order_code,
-        items: validatedItems.map((item) => ({
-          productName: item.productName,
-          sizeMl: item.sizeMl,
-          quantity: item.quantity,
-          price: item.price,
-          totalItemPrice: item.totalItemPrice,
-        })),
-        grandTotal: serverGrandTotal,
-        subtotal: serverSubtotal,
-        shippingCost: validatedShippingCost,
-        paymentMethod: paymentMethod,
-        deliveryMethod: deliveryMethod,
-        customerAddress: sanitizedAddress,
-        originUrl: originUrl,
-      });
+    const waMessage = buildOrderConfirmationMessage({
+      customerName: sanitizedCustomerName,
+      orderCode: createdOrder.order_code,
+      items: validatedItems.map((item) => ({
+        productName: item.productName,
+        sizeMl: item.sizeMl,
+        quantity: item.quantity,
+        price: item.price,
+        totalItemPrice: item.totalItemPrice,
+      })),
+      grandTotal: serverGrandTotal,
+      subtotal: serverSubtotal,
+      shippingCost: validatedShippingCost,
+      paymentMethod: paymentMethod,
+      deliveryMethod: deliveryMethod,
+      customerAddress: sanitizedAddress,
+      originUrl: originUrl,
+    });
 
-      const waResult = await sendFonnteMessage(sanitizedWa, waMessage);
+    const createdOrderId = createdOrder.id;
 
-      if (waResult.success) {
-        waStatusTag = "[WA: Terkirim]";
-      } else if (waResult.statusText === "unconfigured") {
-        waStatusTag = "[WA: Belum Dikonfigurasi]";
-      } else {
-        waStatusTag = `[WA: Gagal - ${waResult.error || waResult.statusText}]`;
+    after(async () => {
+      try {
+        const waResult = await sendFonnteMessage(sanitizedWa, waMessage);
+
+        let waStatusTag = "[WA: Belum Terkirim]";
+        if (waResult.success) {
+          waStatusTag = "[WA: Terkirim]";
+        } else if (waResult.statusText === "unconfigured") {
+          waStatusTag = "[WA: Belum Dikonfigurasi]";
+        } else {
+          waStatusTag = `[WA: Gagal - ${waResult.error || waResult.statusText}]`;
+        }
+
+        const currentNotes = sanitizedOrderNotes ? `${sanitizedOrderNotes} | ${waStatusTag}` : waStatusTag;
+        await Promise.all([
+          serviceClient
+            .from("orders")
+            .update({ order_notes: currentNotes })
+            .eq("id", createdOrderId),
+          serviceClient
+            .from("order_status_log")
+            .insert([{
+              order_id: createdOrderId,
+              status_type: "wa_notification",
+              status_value: waResult.success ? "sent" : (waResult.statusText || "failed"),
+              changed_by: "system_fonnte",
+            }]),
+        ]);
+      } catch (waErr) {
+        console.error("[Fonnte] Error during automated WA dispatch:", waErr);
       }
-
-      // Update order_notes with WA status tag for immediate visibility in admin
-      const currentNotes = sanitizedOrderNotes ? `${sanitizedOrderNotes} | ${waStatusTag}` : waStatusTag;
-      await serviceClient
-        .from("orders")
-        .update({ order_notes: currentNotes })
-        .eq("id", createdOrder.id);
-
-      // Audit Log in order_status_log
-      await serviceClient
-        .from("order_status_log")
-        .insert([{
-          order_id: createdOrder.id,
-          status_type: "wa_notification",
-          status_value: waResult.success ? "sent" : (waResult.statusText || "failed"),
-          changed_by: "system_fonnte",
-        }]);
-    } catch (waErr) {
-      console.error("[Fonnte] Error during automated WA dispatch:", waErr);
-    }
+    });
 
     // Format response compatible with frontend expected response
     const formattedData = {

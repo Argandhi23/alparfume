@@ -4,7 +4,8 @@ import Footer from "@/components/Footer";
 import HomePageClient from "@/components/HomePageClient";
 import { getLocalTestimonials } from "@/lib/testimonialsHelper";
 
-export const revalidate = 300;
+export const dynamic = "force-static";
+export const revalidate = 60;
 
 async function getProducts() {
   try {

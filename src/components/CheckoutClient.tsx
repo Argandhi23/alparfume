@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import {
   Store,
   Truck,
@@ -22,8 +22,23 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCart, CartItem } from "@/context/CartContext";
 import { supabase, ProductWithVariants, ProductVariant } from "@/lib/supabase";
-import { sanitizeImageUrl } from "@/lib/imageHelper";
+import { parseProductImages, sanitizeImageUrl } from "@/lib/imageHelper";
 import { calculateFallbackShippingRates, STORE_PICKUP_INFO } from "@/lib/shippingTariff";
+
+const idrFormatter = new Intl.NumberFormat("id-ID", {
+  style: "currency",
+  currency: "IDR",
+  maximumFractionDigits: 0,
+});
+
+function formatRupiah(num: number): string {
+  return idrFormatter.format(num);
+}
+
+// Client-side session cache for region dropdowns so switching back and forth is instant
+let cachedProvincesList: RegionOption[] | null = null;
+const cachedCitiesByProv = new Map<string, RegionOption[]>();
+const cachedSubdistrictsByCity = new Map<string, RegionOption[]>();
 
 interface RegionOption {
   province_id?: string;
@@ -66,10 +81,18 @@ export function CheckoutClient() {
   const [loadingDirectProduct, setLoadingDirectProduct] = useState(!!directProductSlug);
   const [liveVariantPrices, setLiveVariantPrices] = useState<Record<string, number>>({});
 
-  // Sync cart item prices once against live Supabase DB so manipulated/stale localStorage prices are corrected immediately
+  // Sync cart item prices once per unique slug set against live Supabase DB so manipulated/stale localStorage prices are corrected immediately
+  const cartSlugKey = useMemo(
+    () =>
+      Array.from(new Set(cartItems.map((i) => i.productSlug).filter(Boolean)))
+        .sort()
+        .join(","),
+    [cartItems]
+  );
+
   useEffect(() => {
-    const slugs = Array.from(new Set(cartItems.map((i) => i.productSlug).filter(Boolean)));
-    if (slugs.length === 0) return;
+    if (!cartSlugKey) return;
+    const slugs = cartSlugKey.split(",");
 
     let active = true;
     (async () => {
@@ -99,7 +122,7 @@ export function CheckoutClient() {
     return () => {
       active = false;
     };
-  }, [cartItems]);
+  }, [cartSlugKey]);
 
   // Fetch direct product if requested via query string and cart is empty
   useEffect(() => {
@@ -142,11 +165,7 @@ export function CheckoutClient() {
           id: `${directProduct.slug}-${directVariant.size_ml}`,
           productName: directProduct.name,
           productSlug: directProduct.slug,
-          imageUrl: directProduct.image_url
-            ? directProduct.image_url.startsWith("[")
-              ? JSON.parse(directProduct.image_url)[0]
-              : directProduct.image_url
-            : "",
+          imageUrl: parseProductImages(directProduct.image_url)[0] || "",
           sizeMl: directVariant.size_ml,
           price: directVariant.price,
           quantity: directQty,
@@ -188,18 +207,38 @@ export function CheckoutClient() {
   // Payment Method State
   const [paymentMethod, setPaymentMethod] = useState<"qris" | "cod_pickup">("qris");
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+  const citiesAbortRef = useRef<AbortController | null>(null);
+  const subdistrictsAbortRef = useRef<AbortController | null>(null);
 
-  // Load provinces on mount
+  // Load provinces on mount (with session cache for instant revisit)
   useEffect(() => {
-    fetch("/api/shipping/regions?type=provinces")
+    if (cachedProvincesList && cachedProvincesList.length > 0) {
+      setProvinces(cachedProvincesList);
+      return;
+    }
+    const controller = new AbortController();
+    fetch("/api/shipping/regions?type=provinces", { signal: controller.signal })
       .then((r) => r.json())
       .then((d) => {
-        if (Array.isArray(d)) setProvinces(d);
+        if (Array.isArray(d) && d.length > 0) {
+          cachedProvincesList = d;
+          setProvinces(d);
+        }
       })
-      .catch((err) => console.warn("Fetch provinces notice:", err));
+      .catch((err) => {
+        if (err?.name !== "AbortError") console.warn("Fetch provinces notice:", err);
+      });
+    return () => {
+      controller.abort();
+      citiesAbortRef.current?.abort();
+      subdistrictsAbortRef.current?.abort();
+    };
   }, []);
 
   const handleProvinceChange = (provId: string) => {
+    citiesAbortRef.current?.abort();
+    subdistrictsAbortRef.current?.abort();
     const prov = provinces.find((p) => p.province_id === provId || p.id === provId);
     setSelectedProvince(prov || null);
     setCityDistrict(null);
@@ -207,38 +246,65 @@ export function CheckoutClient() {
     setCities([]);
     setSubdistricts([]);
     if (provId) {
+      const cachedCities = cachedCitiesByProv.get(provId);
+      if (cachedCities) {
+        setCities(cachedCities);
+        return;
+      }
+      const controller = new AbortController();
+      citiesAbortRef.current = controller;
       const provName = prov?.province || prov?.name || "";
       fetch(
-        `/api/shipping/regions?type=cities&province_id=${provId}&province_name=${encodeURIComponent(
+        `/api/shipping/regions?type=cities&province_id=${encodeURIComponent(provId)}&province_name=${encodeURIComponent(
           provName
-        )}`
+        )}`,
+        { signal: controller.signal }
       )
         .then((r) => r.json())
         .then((d) => {
-          if (Array.isArray(d)) setCities(d);
+          if (Array.isArray(d)) {
+            if (d.length > 0) cachedCitiesByProv.set(provId, d);
+            setCities(d);
+          }
         })
-        .catch((err) => console.warn("Fetch cities notice:", err));
+        .catch((err) => {
+          if (err?.name !== "AbortError") console.warn("Fetch cities notice:", err);
+        });
     }
   };
 
   const handleCityChange = (cityId: string) => {
+    subdistrictsAbortRef.current?.abort();
     const city = cities.find((c) => c.city_id === cityId || c.id === cityId);
     setCityDistrict(city || null);
     setSelectedKecamatan(null);
     setSubdistricts([]);
     if (city && selectedProvince) {
+      const cachedSub = cachedSubdistrictsByCity.get(cityId);
+      if (cachedSub) {
+        setSubdistricts(cachedSub);
+        return;
+      }
+      const controller = new AbortController();
+      subdistrictsAbortRef.current = controller;
       const provName = selectedProvince.province || selectedProvince.name || "";
       const cityName = city.city_name || city.name || "";
       fetch(
-        `/api/shipping/regions?type=subdistricts&city_id=${cityId}&province_id=${
-          selectedProvince.province_id || selectedProvince.id
-        }&province_name=${encodeURIComponent(provName)}&city_name=${encodeURIComponent(cityName)}`
+        `/api/shipping/regions?type=subdistricts&city_id=${encodeURIComponent(cityId)}&province_id=${encodeURIComponent(
+          selectedProvince.province_id || selectedProvince.id || ""
+        )}&province_name=${encodeURIComponent(provName)}&city_name=${encodeURIComponent(cityName)}`,
+        { signal: controller.signal }
       )
         .then((r) => r.json())
         .then((d) => {
-          if (Array.isArray(d)) setSubdistricts(d);
+          if (Array.isArray(d)) {
+            if (d.length > 0) cachedSubdistrictsByCity.set(cityId, d);
+            setSubdistricts(d);
+          }
         })
-        .catch((err) => console.warn("Fetch subdistricts notice:", err));
+        .catch((err) => {
+          if (err?.name !== "AbortError") console.warn("Fetch subdistricts notice:", err);
+        });
     }
   };
 
@@ -262,11 +328,13 @@ export function CheckoutClient() {
     setSelectedCourier((prev) => baselineRates.find((c) => c.id === prev.id) || baselineRates[0]);
     setCalculatingOngkir(true);
 
+    const controller = new AbortController();
     const timer = setTimeout(async () => {
       try {
         const res = await fetch("/api/shipping/cost", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
           body: JSON.stringify({
             province: provName,
             city: cityName,
@@ -276,7 +344,7 @@ export function CheckoutClient() {
           }),
         });
 
-        if (res.ok) {
+        if (res.ok && !controller.signal.aborted) {
           const data = await res.json();
           if (data.success && Array.isArray(data.rates) && data.rates.length > 0) {
             setCourierOptions(data.rates);
@@ -284,28 +352,28 @@ export function CheckoutClient() {
           }
         }
       } catch (err) {
-        console.error("Gagal ambil ongkir otomatis:", err);
+        if ((err as Error)?.name !== "AbortError") {
+          console.error("Gagal ambil ongkir otomatis:", err);
+        }
       } finally {
-        setCalculatingOngkir(false);
+        if (!controller.signal.aborted) {
+          setCalculatingOngkir(false);
+        }
       }
-    }, 300);
+    }, 120);
 
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [selectedProvince, cityDistrict, selectedKecamatan, deliveryMethod, totalWeightGrams]);
 
   const shippingCost = deliveryMethod === "pickup" ? 0 : selectedCourier.cost;
   const grandTotal = itemTotal + shippingCost;
 
-  const formatRupiah = (num: number) => {
-    return new Intl.NumberFormat("id-ID", {
-      style: "currency",
-      currency: "IDR",
-      maximumFractionDigits: 0,
-    }).format(num);
-  };
-
   const handleSubmitOrder = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current) return;
 
     if (checkoutItems.length === 0) {
       alert("Keranjang belanja Anda kosong. Silakan pilih produk terlebih dahulu.");
@@ -313,6 +381,7 @@ export function CheckoutClient() {
       return;
     }
 
+    submittingRef.current = true;
     setSubmitting(true);
 
     try {
@@ -446,6 +515,7 @@ export function CheckoutClient() {
       console.error("Order submission error:", err);
       alert("Terjadi kesalahan saat memproses pesanan. Silakan coba lagi.");
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };

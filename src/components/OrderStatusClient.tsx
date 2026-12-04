@@ -1,9 +1,19 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { OrderIntent } from "@/lib/supabase";
 import { generateDynamicQrisTemplateDataUrl, ALPARFUME_MERCHANT_INFO } from "@/lib/qris";
 import { STORE_PICKUP_INFO } from "@/lib/shippingTariff";
+
+const idrFormatter = new Intl.NumberFormat("id-ID", {
+  style: "currency",
+  currency: "IDR",
+  maximumFractionDigits: 0,
+});
+
+function formatRupiah(num: number): string {
+  return idrFormatter.format(num);
+}
 import { 
   CheckCircle2, Clock, Truck, Store, Copy, Upload, Loader2, MapPin, 
   PackageCheck, Package, Check, ZoomIn, X, AlertCircle, ExternalLink,
@@ -73,8 +83,11 @@ export default function OrderStatusClient({ orderId, initialOrder }: OrderStatus
   const [isQrisZoomed, setIsQrisZoomed] = useState(false);
   const [dynamicQrisUrl, setDynamicQrisUrl] = useState<string | null>(null);
 
+  const isCompletedRef = useRef(false);
+
   // Poll database for real-time status & resi updates via secure server API route
   const fetchOrderFromDb = useCallback(async () => {
+    if (isCompletedRef.current) return;
     try {
       const res = await fetch(`/api/orders/status?code=${encodeURIComponent(orderId)}`);
       if (!res.ok) return;
@@ -127,9 +140,12 @@ export default function OrderStatusClient({ orderId, initialOrder }: OrderStatus
     }
 
     // 2. Smart Visibility-Aware Polling (Protects Supabase Free Tier Egress & Connection Limits)
-    // Polls every 10s ONLY when browser tab is active, and refreshes immediately when user returns from M-Banking app
-    fetchOrderFromDb();
+    // Skip redundant immediate fetch if SSR already provided initialOrder; refresh on interval & tab focus.
+    if (!initialOrder) {
+      fetchOrderFromDb();
+    }
     const interval = setInterval(() => {
+      if (isCompletedRef.current) return;
       if (typeof document !== "undefined" && document.visibilityState === "hidden") {
         return;
       }
@@ -137,6 +153,7 @@ export default function OrderStatusClient({ orderId, initialOrder }: OrderStatus
     }, 10000);
 
     const handleVisibilityOrFocus = () => {
+      if (isCompletedRef.current) return;
       if (typeof document === "undefined" || document.visibilityState === "visible") {
         fetchOrderFromDb();
       }
@@ -151,10 +168,6 @@ export default function OrderStatusClient({ orderId, initialOrder }: OrderStatus
       document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
     };
   }, [orderId, initialOrder, fetchOrderFromDb]);
-
-  const formatRupiah = (num: number) => {
-    return new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", maximumFractionDigits: 0 }).format(num);
-  };
 
   const handleCopyResi = (resi: string) => {
     navigator.clipboard.writeText(resi);
@@ -272,6 +285,7 @@ export default function OrderStatusClient({ orderId, initialOrder }: OrderStatus
   const isPaid = rawTopPay === "paid" || rawMetaPay === "paid";
   const isShipped = !!effectiveTrackingNumber || localFulfill.includes("shipped") || rawTopFulfill.includes("shipped") || rawTopFulfill.includes("kirim") || rawMetaFulfill.includes("shipped") || rawMetaFulfill.includes("kirim");
   const isCompleted = rawTopFulfill.includes("completed") || rawTopFulfill.includes("selesai") || rawMetaFulfill.includes("completed") || rawMetaFulfill.includes("selesai") || localFulfill.includes("completed") || localFulfill.includes("selesai") || itemsJsonStr.includes("completed") || itemsJsonStr.includes("selesai");
+  isCompletedRef.current = isCompleted;
   const isReadyForPickup = localFulfill.includes("ready") || localFulfill.includes("siap") || rawTopFulfill.includes("ready") || rawTopFulfill.includes("siap") || rawMetaFulfill.includes("ready") || rawMetaFulfill.includes("siap") || itemsJsonStr.includes("ready_for_pickup");
   const isProcessing = isPaid || rawTopFulfill.includes("process") || rawTopFulfill.includes("kemas") || rawMetaFulfill.includes("process") || rawMetaFulfill.includes("kemas");
 

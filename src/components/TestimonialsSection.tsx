@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useMemo, useCallback } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { Star, CheckCircle2, ChevronLeft, ChevronRight, X, ZoomIn, ArrowUpRight } from "lucide-react";
@@ -19,41 +19,64 @@ export default function TestimonialsSection({ testimonials }: TestimonialsSectio
     productSlug?: string;
   } | null>(null);
 
+  const sectionRef = useRef<HTMLElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const [isPaused, setIsPaused] = useState(false);
+  const [isInView, setIsInView] = useState(false);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(true);
 
-  // Filter only active testimonials or use all provided
-  const activeList = testimonials.filter((t) => t.is_active !== false);
+  // Filter only active testimonials or use all provided (memoized to prevent listener churn)
+  const activeList = useMemo(
+    () => testimonials.filter((t) => t.is_active !== false),
+    [testimonials]
+  );
 
   // Update scroll button availability
-  const checkScroll = () => {
+  const checkScroll = useCallback(() => {
     if (!scrollContainerRef.current) return;
     const { scrollLeft, scrollWidth, clientWidth } = scrollContainerRef.current;
-    setCanScrollLeft(scrollLeft > 10);
-    setCanScrollRight(scrollLeft + clientWidth < scrollWidth - 10);
-  };
+    const nextLeft = scrollLeft > 10;
+    const nextRight = scrollLeft + clientWidth < scrollWidth - 10;
+    setCanScrollLeft((prev) => (prev === nextLeft ? prev : nextLeft));
+    setCanScrollRight((prev) => (prev === nextRight ? prev : nextRight));
+  }, []);
 
   useEffect(() => {
     checkScroll();
     const el = scrollContainerRef.current;
     if (el) {
       el.addEventListener("scroll", checkScroll, { passive: true });
-      window.addEventListener("resize", checkScroll);
+      window.addEventListener("resize", checkScroll, { passive: true });
     }
     return () => {
       if (el) el.removeEventListener("scroll", checkScroll);
       window.removeEventListener("resize", checkScroll);
     };
-  }, [activeList]);
+  }, [activeList.length, checkScroll]);
 
-  // Smooth auto-scroll interval (pauses on hover or touch)
+  // Only run auto-scroll when section is visible in viewport
   useEffect(() => {
-    if (isPaused || activeList.length <= 1) return;
+    const sec = sectionRef.current;
+    if (!sec || typeof IntersectionObserver === "undefined") {
+      setIsInView(true);
+      return;
+    }
+    const io = new IntersectionObserver(
+      ([entry]) => setIsInView(entry.isIntersecting),
+      { threshold: 0.1 }
+    );
+    io.observe(sec);
+    return () => io.disconnect();
+  }, []);
+
+  // Smooth auto-scroll interval (pauses on hover, touch, or offscreen)
+  useEffect(() => {
+    if (isPaused || !isInView || activeList.length <= 1) return;
 
     const interval = setInterval(() => {
       if (!scrollContainerRef.current) return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       const { scrollLeft, scrollWidth, clientWidth } = scrollContainerRef.current;
       const cardWidth = 320; // approximate scroll step
 
@@ -66,7 +89,7 @@ export default function TestimonialsSection({ testimonials }: TestimonialsSectio
     }, 4500);
 
     return () => clearInterval(interval);
-  }, [isPaused, activeList.length]);
+  }, [isPaused, isInView, activeList.length]);
 
   const handleScroll = (direction: "left" | "right") => {
     if (!scrollContainerRef.current) return;
@@ -92,7 +115,7 @@ export default function TestimonialsSection({ testimonials }: TestimonialsSectio
   }
 
   return (
-    <section className="max-w-7xl mx-auto px-4 sm:px-6 md:px-8 py-10 md:py-16 bg-brandWhite font-sans">
+    <section ref={sectionRef} className="max-w-7xl mx-auto px-4 sm:px-6 md:px-8 py-10 md:py-16 bg-brandWhite font-sans">
       {/* Header Minimalis & Bersih */}
       <div className="flex flex-col items-center justify-center text-center space-y-2 mb-8 md:mb-12">
         <h2 className="text-2xl sm:text-3xl md:text-4xl font-bold text-brandBlack tracking-tight font-sans">

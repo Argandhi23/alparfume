@@ -3,7 +3,21 @@ import { createClient } from "@supabase/supabase-js";
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "";
 const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "";
 
-export const supabase = createClient(supabaseUrl, supabaseAnonKey);
+// On the server, bypass Next.js persistent Data Cache (fetch-cache) so route-level ISR
+// and on-demand revalidatePath() always read live Postgres rows (banners, products, stock)
+// instead of stale-while-revalidate responses from older builds.
+const serverSafeFetch: typeof fetch = (input, init) => {
+  if (typeof window === "undefined") {
+    return fetch(input, { ...init, cache: "no-store" });
+  }
+  return fetch(input, init);
+};
+
+export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
+  global: {
+    fetch: serverSafeFetch,
+  },
+});
 
 export interface Category {
   id: string;

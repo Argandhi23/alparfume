@@ -1233,7 +1233,10 @@ export default function Perfume3DShowcase({
 }: Perfume3DShowcaseProps) {
   const router = useRouter();
   const [canRenderWebGL, setCanRenderWebGL] = useState<boolean | null>(null);
+  const [shouldMountCanvas, setShouldMountCanvas] = useState(false);
+  const [isInView, setIsInView] = useState(false);
 
+  const sectionRef = useRef<HTMLElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const contextLostCleanupRef = useRef<(() => void) | null>(null);
   const scrollTargetRef = useRef(0);
@@ -1617,7 +1620,43 @@ export default function Perfume3DShowcase({
     [router]
   );
 
+  // Defer WebGL initialization until section nears viewport, and pause R3F frameloop when off-screen
+  // so 3D rendering never competes with the sticky image sequence or below-the-fold scroll.
   useEffect(() => {
+    const sec = sectionRef.current;
+    if (!sec || typeof IntersectionObserver === "undefined") {
+      setShouldMountCanvas(true);
+      setIsInView(true);
+      return;
+    }
+
+    const mountObserver = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting) {
+          setShouldMountCanvas(true);
+          mountObserver.disconnect();
+        }
+      },
+      { rootMargin: "350px 0px" }
+    );
+    mountObserver.observe(sec);
+
+    const viewObserver = new IntersectionObserver(
+      ([entry]) => {
+        setIsInView(entry.isIntersecting);
+      },
+      { rootMargin: "80px 0px", threshold: 0.01 }
+    );
+    viewObserver.observe(sec);
+
+    return () => {
+      mountObserver.disconnect();
+      viewObserver.disconnect();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!shouldMountCanvas) return;
     setCanRenderWebGL(checkWebGLSupport());
     return () => {
       contextLostCleanupRef.current?.();
@@ -1626,7 +1665,7 @@ export default function Perfume3DShowcase({
         document.body.style.cursor = "";
       }
     };
-  }, []);
+  }, [shouldMountCanvas]);
 
   useEffect(() => {
     const el = stageRef.current;
@@ -1751,6 +1790,7 @@ export default function Perfume3DShowcase({
 
   return (
     <section
+      ref={sectionRef}
       id="parfum-3d-showcase"
       aria-labelledby={sectionHeading ? "edp-series-heading" : undefined}
       aria-label={sectionHeading ? undefined : "Galeri Botol 3D Eau de Parfume"}
@@ -1779,7 +1819,7 @@ export default function Perfume3DShowcase({
           onLostPointerCapture={handleLostPointerCapture}
           className="relative z-10 h-[440px] w-full cursor-grab touch-pan-y select-none active:cursor-grabbing sm:h-[520px] md:h-[600px]"
         >
-          {canRenderWebGL === true && (
+          {shouldMountCanvas && canRenderWebGL === true && (
             <WebGLErrorBoundary
               onError={() => {
                 scrollTargetRef.current = Math.round(scrollCurrentRef.current);
@@ -1787,6 +1827,7 @@ export default function Perfume3DShowcase({
               }}
             >
               <Canvas
+                frameloop={isInView ? "always" : "demand"}
                 dpr={[1, 1.5]}
                 camera={{ position: [0, 0.08, 7.4], fov: 35 }}
                 gl={{

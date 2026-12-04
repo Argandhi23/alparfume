@@ -1,6 +1,6 @@
 "use client";
 
-import React, { createContext, useContext, useEffect, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 
 export interface CartItem {
   id: string; // Unique ID, e.g., `${productSlug}-${sizeMl}`
@@ -30,25 +30,40 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
 
   // Load cart items from localStorage on mount
   useEffect(() => {
-    const savedCart = localStorage.getItem("cart");
-    if (savedCart) {
-      try {
-        setItems(JSON.parse(savedCart));
-      } catch (e) {
-        console.error("Failed to parse cart items from localStorage", e);
+    try {
+      const savedCart = localStorage.getItem("cart");
+      if (savedCart) {
+        const parsed: unknown = JSON.parse(savedCart);
+        if (Array.isArray(parsed)) {
+          const valid = parsed.filter(
+            (entry): entry is CartItem =>
+              Boolean(entry) &&
+              typeof entry === "object" &&
+              typeof (entry as CartItem).id === "string" &&
+              typeof (entry as CartItem).productSlug === "string" &&
+              typeof (entry as CartItem).quantity === "number" &&
+              (entry as CartItem).quantity > 0
+          );
+          setItems(valid);
+        }
       }
+    } catch (e) {
+      console.error("Failed to parse cart items from localStorage", e);
     }
     setMounted(true);
   }, []);
 
   // Save cart items to localStorage whenever they change
   useEffect(() => {
-    if (mounted) {
+    if (!mounted) return;
+    try {
       localStorage.setItem("cart", JSON.stringify(items));
+    } catch {
+      // Ignore private browsing / storage quota errors
     }
   }, [items, mounted]);
 
-  const addToCart = (newItem: Omit<CartItem, "quantity">) => {
+  const addToCart = useCallback((newItem: Omit<CartItem, "quantity">) => {
     setItems((prevItems) => {
       const existingItemIndex = prevItems.findIndex((item) => item.id === newItem.id);
       if (existingItemIndex > -1) {
@@ -60,44 +75,50 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       }
       return [...prevItems, { ...newItem, quantity: 1 }];
     });
-  };
+  }, []);
 
-  const removeFromCart = (id: string) => {
+  const removeFromCart = useCallback((id: string) => {
     setItems((prevItems) => prevItems.filter((item) => item.id !== id));
-  };
+  }, []);
 
-  const updateQuantity = (id: string, quantity: number) => {
+  const updateQuantity = useCallback((id: string, quantity: number) => {
     if (quantity <= 0) {
-      removeFromCart(id);
+      setItems((prevItems) => prevItems.filter((item) => item.id !== id));
       return;
     }
     setItems((prevItems) =>
       prevItems.map((item) => (item.id === id ? { ...item, quantity } : item))
     );
-  };
+  }, []);
 
-  const clearCart = () => {
+  const clearCart = useCallback(() => {
     setItems([]);
-  };
+  }, []);
 
-  const totalItems = items.reduce((sum, item) => sum + item.quantity, 0);
-  const totalPrice = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
+  const { totalItems, totalPrice } = useMemo(() => {
+    let count = 0;
+    let price = 0;
+    for (const item of items) {
+      count += item.quantity;
+      price += item.price * item.quantity;
+    }
+    return { totalItems: count, totalPrice: price };
+  }, [items]);
 
-  return (
-    <CartContext.Provider
-      value={{
-        items,
-        addToCart,
-        removeFromCart,
-        updateQuantity,
-        clearCart,
-        totalItems,
-        totalPrice,
-      }}
-    >
-      {children}
-    </CartContext.Provider>
+  const value = useMemo<CartContextType>(
+    () => ({
+      items,
+      addToCart,
+      removeFromCart,
+      updateQuantity,
+      clearCart,
+      totalItems,
+      totalPrice,
+    }),
+    [items, addToCart, removeFromCart, updateQuantity, clearCart, totalItems, totalPrice]
   );
+
+  return <CartContext.Provider value={value}>{children}</CartContext.Provider>;
 }
 
 export function useCart() {

@@ -234,6 +234,24 @@ export default function CategoriesPage() {
     }
   };
 
+  const revalidateStorefront = useCallback(async (slug?: string) => {
+    try {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      const authHeader: Record<string, string> = session?.access_token
+        ? { Authorization: `Bearer ${session.access_token}` }
+        : {};
+      await fetch("/api/admin/revalidate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...authHeader },
+        body: JSON.stringify(slug ? { path: "/", slug } : { path: "/" }),
+      });
+    } catch {
+      // Non-blocking fallback
+    }
+  }, []);
+
   const toggleBannerStatus = async (banner: Banner) => {
     try {
       const { error } = await supabase
@@ -241,9 +259,11 @@ export default function CategoriesPage() {
         .update({ is_active: !banner.is_active })
         .eq("id", banner.id);
       if (error) throw error;
+      await revalidateStorefront();
       fetchBanners();
     } catch (err) {
       console.error("Gagal mengubah status banner:", err);
+      alert("Gagal mengubah status banner. Silakan coba lagi.");
     }
   };
 
@@ -325,7 +345,12 @@ export default function CategoriesPage() {
                       <button
                         onClick={async () => {
                           if (confirm("Hapus banner ini?")) {
-                            await supabase.from("banners").delete().eq("id", b.id);
+                            const { error } = await supabase.from("banners").delete().eq("id", b.id);
+                            if (error) {
+                              alert("Gagal menghapus banner: " + error.message);
+                              return;
+                            }
+                            await revalidateStorefront();
                             fetchBanners();
                           }
                         }}
@@ -403,7 +428,12 @@ export default function CategoriesPage() {
                   <button
                     onClick={async () => {
                       if (confirm("Hapus kategori ini?")) {
-                        await supabase.from("categories").delete().eq("id", cat.id);
+                        const { error } = await supabase.from("categories").delete().eq("id", cat.id);
+                        if (error) {
+                          alert("Gagal menghapus kategori: " + error.message);
+                          return;
+                        }
+                        await revalidateStorefront(cat.slug);
                         fetchCategories();
                       }
                     }}
@@ -436,9 +466,10 @@ export default function CategoriesPage() {
                 e.preventDefault();
                 setSavingBanner(true);
                 try {
+                  const maxSort = banners.reduce((acc, item) => Math.max(acc, item.sort_order ?? 0), 0);
                   const autoSortOrder = editingBanner
                     ? (editingBanner.sort_order ?? 0)
-                    : banners.length + 1;
+                    : maxSort + 1;
 
                   const payload = {
                     title: bannerFormTitle.trim(),
@@ -449,11 +480,14 @@ export default function CategoriesPage() {
                   };
 
                   if (editingBanner) {
-                    await supabase.from("banners").update(payload).eq("id", editingBanner.id);
+                    const { error } = await supabase.from("banners").update(payload).eq("id", editingBanner.id);
+                    if (error) throw error;
                   } else {
-                    await supabase.from("banners").insert([payload]);
+                    const { error } = await supabase.from("banners").insert([payload]);
+                    if (error) throw error;
                   }
 
+                  await revalidateStorefront();
                   setIsBannerModalOpen(false);
                   fetchBanners();
                 } catch (err: unknown) {
@@ -510,6 +544,7 @@ export default function CategoriesPage() {
                     onChange={(e) => {
                       if (e.target.files && e.target.files[0]) {
                         const file = e.target.files[0];
+                        e.target.value = "";
                         const reader = new FileReader();
                         reader.onload = () => {
                           setCropModalState({
@@ -589,9 +624,10 @@ export default function CategoriesPage() {
                 setSavingCategory(true);
                 try {
                   const slug = categoryFormSlug.trim() || categoryFormName.trim().toLowerCase().replace(/\s+/g, "-");
+                  const maxSort = categories.reduce((acc, item) => Math.max(acc, item.sort_order ?? 0), 0);
                   const autoSortOrder = editingCategory
                     ? (editingCategory.sort_order ?? 0)
-                    : categories.length + 1;
+                    : maxSort + 1;
 
                   const payload = {
                     name: categoryFormName.trim(),
@@ -601,11 +637,14 @@ export default function CategoriesPage() {
                   };
 
                   if (editingCategory) {
-                    await supabase.from("categories").update(payload).eq("id", editingCategory.id);
+                    const { error } = await supabase.from("categories").update(payload).eq("id", editingCategory.id);
+                    if (error) throw error;
                   } else {
-                    await supabase.from("categories").insert([payload]);
+                    const { error } = await supabase.from("categories").insert([payload]);
+                    if (error) throw error;
                   }
 
+                  await revalidateStorefront(slug);
                   setIsCategoryModalOpen(false);
                   fetchCategories();
                 } catch (err: unknown) {
@@ -667,6 +706,7 @@ export default function CategoriesPage() {
                     onChange={(e) => {
                       if (e.target.files && e.target.files[0]) {
                         const file = e.target.files[0];
+                        e.target.value = "";
                         const reader = new FileReader();
                         reader.onload = () => {
                           setCropModalState({

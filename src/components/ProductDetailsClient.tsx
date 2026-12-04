@@ -1,11 +1,24 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ProductWithVariants, ProductVariant } from "@/lib/supabase";
 import { formatRupiah } from "@/lib/whatsapp";
+import { parseProductImages } from "@/lib/imageHelper";
 import { useCart } from "@/context/CartContext";
 import { QrCode } from "lucide-react";
 import { useRouter } from "next/navigation";
+
+function toTitleCase(str: string): string {
+  return str
+    .toLowerCase()
+    .split(" ")
+    .map((word) =>
+      word === "pynest"
+        ? "PYNEST"
+        : word.charAt(0).toUpperCase() + word.slice(1)
+    )
+    .join(" ");
+}
 
 interface ProductDetailsClientProps {
   product: ProductWithVariants;
@@ -13,13 +26,50 @@ interface ProductDetailsClientProps {
 
 export default function ProductDetailsClient({ product }: ProductDetailsClientProps) {
   const router = useRouter();
-  const sortedVariants = [...(product.product_variants || [])].sort((a, b) => a.size_ml - b.size_ml);
+  const sortedVariants = useMemo(
+    () => [...(product.product_variants || [])].sort((a, b) => a.size_ml - b.size_ml),
+    [product.product_variants]
+  );
   const [selectedVariant, setSelectedVariant] = useState<ProductVariant | null>(
-    sortedVariants[0] || null
+    () => sortedVariants[0] || null
   );
   const [showToast, setShowToast] = useState(false);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const { addToCart } = useCart();
+
+  // Prefetch /checkout route so clicking "Pesan Sekarang" is instantaneous
+  useEffect(() => {
+    router.prefetch("/checkout");
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, [router]);
+
+  // Keep selected variant in sync if product prop updates
+  useEffect(() => {
+    setSelectedVariant((prev) =>
+      prev && sortedVariants.some((v) => v.id === prev.id)
+        ? prev
+        : sortedVariants[0] || null
+    );
+  }, [sortedVariants]);
+
+  const firstImageUrl = useMemo(() => {
+    const parsed = parseProductImages(product.image_url);
+    return parsed[0] || "/placeholder.jpg";
+  }, [product.image_url]);
+
+  // Parse notes JSON or fallback to raw
+  const notes = useMemo<{ top?: string; middle?: string; bottom?: string } | null>(() => {
+    if (!product.notes) return null;
+    try {
+      const parsed = JSON.parse(product.notes);
+      return parsed && typeof parsed === "object" ? parsed : null;
+    } catch {
+      return null;
+    }
+  }, [product.notes]);
 
   const handleDirectCheckout = () => {
     if (!selectedVariant) return;
@@ -39,30 +89,6 @@ export default function ProductDetailsClient({ product }: ProductDetailsClientPr
   const isSoldOut = product.is_sold_out || (product.stock !== undefined && product.stock !== null && product.stock <= 0);
   const isLowStock = !isSoldOut && (product.is_low_stock || (product.stock !== undefined && product.stock !== null && product.stock < 5));
 
-  // Parse notes JSON or fallback to raw
-  let notes: { top?: string; middle?: string; bottom?: string } | null = null;
-  if (product.notes) {
-    try {
-      notes = JSON.parse(product.notes);
-    } catch {
-      // Notes is plain text
-    }
-  }
-
-  let firstImageUrl = "/placeholder.jpg";
-  if (product.image_url) {
-    try {
-      const parsed = JSON.parse(product.image_url);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        firstImageUrl = parsed[0];
-      } else if (typeof parsed === "string") {
-        firstImageUrl = parsed;
-      }
-    } catch {
-      firstImageUrl = product.image_url;
-    }
-  }
-
   const handleAddToCart = () => {
     if (!selectedVariant) return;
 
@@ -76,21 +102,11 @@ export default function ProductDetailsClient({ product }: ProductDetailsClientPr
     });
 
     setShowToast(true);
-    setTimeout(() => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => {
       setShowToast(false);
+      toastTimerRef.current = null;
     }, 2000);
-  };
-
-  const toTitleCase = (str: string) => {
-    return str
-      .toLowerCase()
-      .split(" ")
-      .map((word) =>
-        word === "pynest"
-          ? "PYNEST"
-          : word.charAt(0).toUpperCase() + word.slice(1)
-      )
-      .join(" ");
   };
 
   return (
@@ -182,8 +198,9 @@ export default function ProductDetailsClient({ product }: ProductDetailsClientPr
               return (
                 <button
                   key={variant.id}
+                  type="button"
                   onClick={() => setSelectedVariant(variant)}
-                  className={`px-5 py-2.5 border text-xs transition-all duration-200 font-sans font-medium rounded-full ${
+                  className={`min-h-10 px-5 py-2.5 border text-xs transition-all duration-200 font-sans font-medium rounded-full cursor-pointer ${
                     isSelected
                       ? "bg-brandBlack text-brandWhite border-brandBlack shadow-sm"
                       : "bg-[var(--background)] text-brandBlack border-brandBorder hover:border-[var(--foreground)]/40"
@@ -211,8 +228,9 @@ export default function ProductDetailsClient({ product }: ProductDetailsClientPr
             Maaf, produk ini sedang kosong (stok habis).
           </div>
           <button
+            type="button"
             disabled
-            className="w-full bg-neutral-200 text-neutral-400 font-medium text-sm py-3 flex items-center justify-center gap-3 rounded-full font-sans cursor-not-allowed border border-transparent"
+            className="w-full min-h-11 bg-neutral-200 text-neutral-400 font-medium text-sm py-3 flex items-center justify-center gap-3 rounded-full font-sans cursor-not-allowed border border-transparent"
           >
             Stok Habis
           </button>
@@ -226,16 +244,18 @@ export default function ProductDetailsClient({ product }: ProductDetailsClientPr
           )}
 
           <button
+            type="button"
             onClick={handleDirectCheckout}
-            className="w-full bg-brandBlack hover:bg-neutral-800 text-brandWhite font-bold text-sm py-3.5 transition-all duration-200 flex items-center justify-center gap-3 rounded-full font-sans shadow-md cursor-pointer"
+            className="w-full min-h-12 bg-brandBlack hover:bg-neutral-800 text-brandWhite font-bold text-sm py-3.5 transition-all duration-200 flex items-center justify-center gap-3 rounded-full font-sans shadow-md cursor-pointer"
           >
             <QrCode className="w-4 h-4" />
             Pesan Sekarang (QRIS / COD Toko)
           </button>
 
           <button
+            type="button"
             onClick={handleAddToCart}
-            className="w-full border border-brandBlack bg-transparent text-brandBlack font-semibold text-sm py-3 hover:bg-brandBlack hover:text-brandWhite transition-colors duration-200 flex items-center justify-center gap-3 rounded-full font-sans cursor-pointer"
+            className="w-full min-h-11 border border-brandBlack bg-transparent text-brandBlack font-semibold text-sm py-3 hover:bg-brandBlack hover:text-brandWhite transition-colors duration-200 flex items-center justify-center gap-3 rounded-full font-sans cursor-pointer"
           >
             Tambah ke Keranjang
           </button>

@@ -1,13 +1,13 @@
 "use client";
 
+import { useMemo } from "react";
 import dynamic from "next/dynamic";
-import Image from "next/image";
 import ExtraitImageSequence from "./ExtraitImageSequence";
+import HeroSlider from "./HeroSlider";
 import CategoryGrid from "./CategoryGrid";
 import ProductGrid from "./ProductGrid";
 import TestimonialsSection from "./TestimonialsSection";
 import { ProductWithVariants, Category, Banner, Testimonial } from "@/lib/supabase";
-import { sanitizeImageUrl } from "@/lib/imageHelper";
 import { DEFAULT_TESTIMONIALS } from "@/data/testimonials";
 
 const Perfume3DShowcase = dynamic(() => import("./Perfume3DShowcase"), {
@@ -41,16 +41,22 @@ interface HomePageClientProps {
 }
 
 export default function HomePageClient({ products, categories, banners, testimonials }: HomePageClientProps) {
-  const soldOutProducts = products.filter(
-    (p) => p.is_sold_out || (p.stock !== null && p.stock !== undefined && p.stock <= 0)
-  );
+  const { soldOutProducts, edpMap } = useMemo(() => {
+    const soldOut: ProductWithVariants[] = [];
+    const bySlug = new Map<string, ProductWithVariants>();
+    for (const p of products) {
+      if (p.slug) bySlug.set(p.slug, p);
+      if (p.is_sold_out || (p.stock !== null && p.stock !== undefined && p.stock <= 0)) {
+        soldOut.push(p);
+      }
+    }
+    return { soldOutProducts: soldOut, edpMap: bySlug };
+  }, [products]);
 
-  const promotion = banners.find((banner) => banner.is_active);
-  const promotionImage = sanitizeImageUrl(promotion?.image_url);
-  const campaignLink = promotion?.link_url?.trim();
-  const promotionHref = campaignLink && /^(?:\/(?![\/\\])|https?:\/\/[^/])/i.test(campaignLink)
-    ? campaignLink
-    : null;
+  const activeBanners = useMemo(
+    () => banners.filter((banner) => banner.is_active),
+    [banners]
+  );
 
   return (
     <>
@@ -64,11 +70,11 @@ export default function HomePageClient({ products, categories, banners, testimon
       <Perfume3DShowcase
         products={products}
         sectionHeading="Eau de Parfume"
-        merryKiss={products.find((product) => product.slug === "merry-kiss-eau-de-parfum")}
-        guavin={products.find((product) => product.slug === "guavin-eau-de-parfume")}
-        elysianVanilla={products.find((product) => product.slug === "elysian-vanilla")}
-        pinkRomance={products.find((product) => product.slug === "pink-romance-eau-de-parfum")}
-        serenity={products.find((product) => product.slug === "serenity-eau-de-parfum")}
+        merryKiss={edpMap.get("merry-kiss-eau-de-parfum")}
+        guavin={edpMap.get("guavin-eau-de-parfume")}
+        elysianVanilla={edpMap.get("elysian-vanilla")}
+        pinkRomance={edpMap.get("pink-romance-eau-de-parfum")}
+        serenity={edpMap.get("serenity-eau-de-parfum")}
       />
 
       {/* 3. Belanja per Kategori */}
@@ -79,22 +85,10 @@ export default function HomePageClient({ products, categories, banners, testimon
         <CategoryGrid categories={categories} />
       </section>
 
-      {/* 4. Promo Banner */}
-      {promotionImage && (
+      {/* 4. Promo Banner Slider (rotates across all active banners) */}
+      {activeBanners.length > 0 && (
         <section aria-label="Promo Al Parfume" className="mx-auto max-w-7xl px-4 pb-8 sm:px-6 md:px-8 md:pb-12">
-          <Image
-            src={promotionImage}
-            alt={promotion?.title || "Promo Al Parfume"}
-            width={1280}
-            height={720}
-            sizes="(min-width: 1280px) 1216px, 100vw"
-            className="h-auto w-full rounded-2xl"
-          />
-          {promotionHref && (
-            <a href={promotionHref} className="mt-3 inline-flex min-h-11 items-center rounded-full border border-brandBorder px-5 text-sm font-semibold hover:bg-[var(--background-secondary)]">
-              Lihat Penawaran
-            </a>
-          )}
+          <HeroSlider banners={activeBanners} className="rounded-2xl shadow-sm" />
         </section>
       )}
 

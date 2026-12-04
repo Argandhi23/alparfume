@@ -2,12 +2,14 @@
 
 import Link from "next/link";
 import Image from "next/image";
+import dynamic from "next/dynamic";
 import { Sun, Moon, ShoppingBag, ChevronRight, Search } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useTheme } from "@/context/ThemeContext";
 import { useCart } from "@/context/CartContext";
 import CartDrawer from "./CartDrawer";
-import SearchModal from "./SearchModal";
+
+const SearchModal = dynamic(() => import("./SearchModal"), { ssr: false });
 
 export default function Navbar() {
   const [isScrolled, setIsScrolled] = useState(false);
@@ -18,11 +20,16 @@ export default function Navbar() {
   const { theme, toggleTheme } = useTheme();
   const { totalItems } = useCart();
 
+  const closeCart = useCallback(() => setIsCartOpen(false), []);
+  const closeSearch = useCallback(() => setIsSearchOpen(false), []);
+
   useEffect(() => {
     const handleScroll = () => {
-      setIsScrolled(window.scrollY > 50);
+      const next = window.scrollY > 50;
+      setIsScrolled((prev) => (prev === next ? prev : next));
     };
-    window.addEventListener("scroll", handleScroll);
+    handleScroll();
+    window.addEventListener("scroll", handleScroll, { passive: true });
     return () => window.removeEventListener("scroll", handleScroll);
   }, []);
 
@@ -61,7 +68,7 @@ export default function Navbar() {
   return (
     <>
       <nav
-        className="sticky top-0 z-50 transition-all duration-300 font-sans border-b"
+        className="sticky top-0 z-50 transition-[padding,box-shadow] duration-300 font-sans border-b"
         style={{
           backgroundColor: "var(--nav-bg)",
           color: "var(--nav-fg)",
@@ -212,8 +219,8 @@ export default function Navbar() {
       </nav>
 
       {/* Cart & Search Component Drawers */}
-      <CartDrawer isOpen={isCartOpen} onClose={() => setIsCartOpen(false)} />
-      <SearchModal isOpen={isSearchOpen} onClose={() => setIsSearchOpen(false)} />
+      <CartDrawer isOpen={isCartOpen} onClose={closeCart} />
+      {isSearchOpen && <SearchModal isOpen={isSearchOpen} onClose={closeSearch} />}
     </>
   );
 }

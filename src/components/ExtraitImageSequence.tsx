@@ -20,7 +20,7 @@ const FRAME_COUNT = PYNEST_SEQUENCE_CONFIG.frameCount;
 const LAST_FRAME_INDEX = FRAME_COUNT - 1;
 const FRAME_ASPECT = PYNEST_SEQUENCE_CONFIG.width / PYNEST_SEQUENCE_CONFIG.height;
 
-// Map scroll progress [0..0.84] to all 204 native 24fps unboxing frames [0..203], leaving
+// Map scroll progress [0..0.84] to all 509 60fps unboxing frames [0..508], leaving
 // [0.84..1.0] as a calm resting hold on the revealed hero bottle so typography & CTA stay easy to click.
 const SEQUENCE_END_PROGRESS = 0.84;
 const REVEAL_START_PROGRESS = 0.77;
@@ -28,16 +28,15 @@ const REVEAL_END_PROGRESS = 0.86;
 const SCROLL_CUE_END_PROGRESS = 0.055;
 const REVEAL_INTERACTIVE_THRESHOLD = 0.35;
 
-// Exponential smoothing rate (per second) — turns stepped mouse-wheel clicks into silky playback
-// while keeping trackpad & touch momentum responsive.
-const PLAYHEAD_SMOOTH_RATE = 11.5;
-const PLAYHEAD_SETTLE_EPSILON = 0.0002;
+// Exponential smoothing rate (per second) — turns stepped mouse-wheel clicks into silky 60/120Hz playback
+// while keeping trackpad & touch momentum tightly responsive.
+const PLAYHEAD_SMOOTH_RATE = 10.5;
+const PLAYHEAD_SETTLE_EPSILON = 0.00015;
 
-// Crop 3px horizontal margin inside the 720px source (closest subject edge is x=11px) so
-// lossy WebP 16x16 DCT macroblock ringing near frame-000..014 borders never shows against #ffffff.
-const SOURCE_LR_INSET_PX = 3;
+// Crop 2px horizontal margin inside the 576px source so lossy WebP edge rounding never shows against #ffffff.
+const SOURCE_LR_INSET_PX = 2;
 
-// Measured hero bottle bounds inside frame-139.webp (normalized to the 9:16 frame)
+// Measured hero bottle bounds inside the final hero frame (normalized to the 9:16 frame)
 const BOTTLE_HITBOX = {
   left: 0.09,
   top: 0.11,
@@ -45,10 +44,23 @@ const BOTTLE_HITBOX = {
   height: 0.79,
 } as const;
 
-interface NavigatorWithConnection extends Navigator {
+type DecodedFrameSource = ImageBitmap | HTMLImageElement;
+
+interface NavigatorWithCapabilities extends Navigator {
   connection?: {
     saveData?: boolean;
   };
+  deviceMemory?: number;
+}
+
+interface DrawGeometry {
+  cssW: number;
+  cssH: number;
+  dpr: number;
+  dx: number;
+  dy: number;
+  dw: number;
+  dh: number;
 }
 
 function clamp01(value: number): number {
@@ -61,11 +73,34 @@ function smoothstep01(value: number): number {
   return t * t * (3 - 2 * t);
 }
 
+function closeFrameSource(src: DecodedFrameSource): void {
+  if (typeof ImageBitmap !== "undefined" && src instanceof ImageBitmap) {
+    try {
+      src.close();
+    } catch {
+      // Ignore already-closed bitmap
+    }
+  }
+}
+
+function getSourceDimensions(src: DecodedFrameSource): { w: number; h: number } {
+  if (typeof ImageBitmap !== "undefined" && src instanceof ImageBitmap) {
+    return {
+      w: src.width || PYNEST_SEQUENCE_CONFIG.width,
+      h: src.height || PYNEST_SEQUENCE_CONFIG.height,
+    };
+  }
+  const img = src as HTMLImageElement;
+  return {
+    w: img.naturalWidth || PYNEST_SEQUENCE_CONFIG.width,
+    h: img.naturalHeight || PYNEST_SEQUENCE_CONFIG.height,
+  };
+}
+
 /**
- * Progressive interleaved loading order:
- * 1. First and last hero frames immediately (instant initial paint + instant end state)
- * 2. Coarse keyframes (stride 16 -> 8 -> 4 -> 2) so fast scrubbing never stalls
- * 3. Remaining odd in-between frames for buttery full-density playback
+ * Progressive interleaved loading order strictly in chronological passes:
+ * Coarse keyframes (stride 32 -> 16 -> 8 -> 4 -> 2 -> 1) so scrubbing works immediately
+ * without ever jumping ahead to the final revealed bottle and rewinding.
  */
 function buildProgressiveFrameOrder(total: number): number[] {
   const seen = new Set<number>();
@@ -77,14 +112,11 @@ function buildProgressiveFrameOrder(total: number): number[] {
     order.push(idx);
   };
 
-  // Load evenly spaced keyframes strictly in chronological order first
-  // (0, 16, 32, ..., 192, 203) instead of fetching frame 203 second, so
-  // scrolling down can never jump ahead to the revealed bottle and rewind.
-  for (const stride of [16, 8, 4, 2, 1]) {
+  for (const stride of [32, 16, 8, 4, 2, 1]) {
     for (let i = 0; i < total; i += stride) {
       push(i);
     }
-    if (stride === 16) {
+    if (stride === 32) {
       push(total - 1);
     }
   }
@@ -92,14 +124,14 @@ function buildProgressiveFrameOrder(total: number): number[] {
   return order;
 }
 
-function findMonotonicDecodedFrame(
-  frames: ReadonlyArray<HTMLImageElement | null>,
+function findMonotonicReadyFrame(
+  decodedMap: ReadonlyMap<number, DecodedFrameSource>,
   targetIndex: number,
   currentDrawn: number,
   allowUnboundedFallback = false
-): { index: number; image: HTMLImageElement } | null {
-  const direct = frames[targetIndex];
-  if (direct) return { index: targetIndex, image: direct };
+): { index: number; source: DecodedFrameSource } | null {
+  const direct = decodedMap.get(targetIndex);
+  if (direct) return { index: targetIndex, source: direct };
 
   // When already playing, strictly stay within [currentDrawn, targetIndex] (scrolling down)
   // or [targetIndex, currentDrawn] (scrolling up) so late-arriving frames never cause a
@@ -107,32 +139,31 @@ function findMonotonicDecodedFrame(
   if (!allowUnboundedFallback && currentDrawn >= 0) {
     if (targetIndex > currentDrawn) {
       for (let idx = targetIndex - 1; idx >= currentDrawn; idx--) {
-        const img = frames[idx];
-        if (img) return { index: idx, image: img };
+        const src = decodedMap.get(idx);
+        if (src) return { index: idx, source: src };
       }
       return null;
     }
     if (targetIndex < currentDrawn) {
       for (let idx = targetIndex + 1; idx <= currentDrawn; idx++) {
-        const img = frames[idx];
-        if (img) return { index: idx, image: img };
+        const src = decodedMap.get(idx);
+        if (src) return { index: idx, source: src };
       }
       return null;
     }
-    const existing = frames[currentDrawn];
-    return existing ? { index: currentDrawn, image: existing } : null;
+    const existing = decodedMap.get(currentDrawn);
+    return existing ? { index: currentDrawn, source: existing } : null;
   }
 
   // Initial paint or resize/snap: prefer the nearest decoded frame at or before targetIndex
-  // so we never leap ahead to a later reveal frame before intermediate frames load.
   for (let idx = targetIndex - 1; idx >= 0; idx--) {
-    const img = frames[idx];
-    if (img) return { index: idx, image: img };
+    const src = decodedMap.get(idx);
+    if (src) return { index: idx, source: src };
   }
-  const maxLookahead = Math.min(frames.length - 1, targetIndex + 8);
+  const maxLookahead = Math.min(FRAME_COUNT - 1, targetIndex + 16);
   for (let idx = targetIndex + 1; idx <= maxLookahead; idx++) {
-    const img = frames[idx];
-    if (img) return { index: idx, image: img };
+    const src = decodedMap.get(idx);
+    if (src) return { index: idx, source: src };
   }
 
   return null;
@@ -187,18 +218,26 @@ export default function ExtraitImageSequence({
   const scrollCueRef = useRef<HTMLParagraphElement>(null);
   const revealRef = useRef<HTMLDivElement>(null);
 
-  const framesRef = useRef<Array<HTMLImageElement | null>>(
-    Array.from({ length: FRAME_COUNT }, () => null)
-  );
   const targetProgressRef = useRef(0);
   const currentProgressRef = useRef(0);
   const lastDrawnFrameRef = useRef(-1);
   const desiredFrameRef = useRef(0);
+  const scrollDirectionRef = useRef<1 | -1>(1);
   const rafIdRef = useRef<number | null>(null);
   const lastTickRef = useRef<number | null>(null);
   const isRevealedRef = useRef(false);
-  const canvasSizeRef = useRef({ cssW: 0, cssH: 0, dpr: 1 });
   const paintedOnceRef = useRef(false);
+
+  const drawGeoRef = useRef<DrawGeometry>({
+    cssW: 0,
+    cssH: 0,
+    dpr: 1,
+    dx: 0,
+    dy: 0,
+    dw: 0,
+    dh: 0,
+  });
+  const scrollMetricsRef = useRef({ pinTop: 0, maxScroll: 1 });
 
   useEffect(() => {
     if (typeof window === "undefined" || !window.matchMedia) return undefined;
@@ -228,7 +267,64 @@ export default function ExtraitImageSequence({
     if (!ctx) return undefined;
 
     let cancelled = false;
-    const frames = framesRef.current;
+    const abortController = new AbortController();
+
+    const nav = navigator as NavigatorWithCapabilities;
+    const saveData = Boolean(nav.connection?.saveData);
+    const isCoarsePointer = Boolean(
+      window.matchMedia && window.matchMedia("(pointer: coarse)").matches
+    );
+    const lowMemDevice =
+      (typeof nav.deviceMemory === "number" && nav.deviceMemory <= 4) ||
+      isCoarsePointer;
+    const supportsImageBitmap = typeof window.createImageBitmap === "function";
+
+    // Bounded GPU bitmap cache keeps memory safe (<160MB mobile, <230MB desktop) across all 509 frames
+    // while compressed WebP Blobs stay cached in RAM (~11.6MB total) for instant off-main-thread re-decode.
+    const MAX_DECODED_BITMAPS = lowMemDevice ? 64 : 96;
+    const blobs: Array<Blob | null> = Array.from({ length: FRAME_COUNT }, () => null);
+    const decodedCache = new Map<number, DecodedFrameSource>();
+    const decodingSet = new Set<number>();
+    const decodeFailed = new Uint8Array(FRAME_COUNT);
+    const MAX_DECODE_CONCURRENCY = lowMemDevice ? 3 : 5;
+    let useImageBitmapDecoder = supportsImageBitmap;
+
+    const touchLru = (idx: number, src: DecodedFrameSource) => {
+      if (decodedCache.has(idx)) {
+        decodedCache.delete(idx);
+      }
+      decodedCache.set(idx, src);
+    };
+
+    const evictIfNeeded = () => {
+      if (!supportsImageBitmap || decodedCache.size <= MAX_DECODED_BITMAPS) return;
+      const desired = desiredFrameRef.current;
+      const drawn = lastDrawnFrameRef.current;
+
+      for (const [key, src] of decodedCache) {
+        if (decodedCache.size <= MAX_DECODED_BITMAPS) break;
+        // Keep anchor frames, currently painted frame, and active playhead neighborhood hot
+        if (
+          key === 0 ||
+          key === LAST_FRAME_INDEX ||
+          key === drawn ||
+          Math.abs(key - desired) <= 14
+        ) {
+          continue;
+        }
+        decodedCache.delete(key);
+        closeFrameSource(src);
+      }
+
+      // Hard safety cap if user sits right on a boundary
+      while (decodedCache.size > MAX_DECODED_BITMAPS + 12) {
+        const oldestKey = decodedCache.keys().next().value;
+        if (oldestKey === undefined || oldestKey === drawn) break;
+        const src = decodedCache.get(oldestKey);
+        decodedCache.delete(oldestKey);
+        if (src) closeFrameSource(src);
+      }
+    };
 
     const updateBottleHitbox = (cssW: number, cssH: number) => {
       const linkEl = bottleLinkRef.current;
@@ -240,16 +336,22 @@ export default function ExtraitImageSequence({
       linkEl.style.height = `${rect.h * BOTTLE_HITBOX.height}px`;
     };
 
+    const fillWhiteBackdrop = () => {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, canvasEl.width, canvasEl.height);
+    };
+
     const drawFrame = (
       targetIdx: number,
       force = false,
       allowUnboundedFallback = false
     ) => {
-      const { cssW, cssH, dpr } = canvasSizeRef.current;
-      if (cssW <= 0 || cssH <= 0) return;
+      const geo = drawGeoRef.current;
+      if (geo.cssW <= 0 || geo.cssH <= 0 || geo.dw <= 0 || geo.dh <= 0) return;
 
-      const resolved = findMonotonicDecodedFrame(
-        frames,
+      const resolved = findMonotonicReadyFrame(
+        decodedCache,
         targetIdx,
         lastDrawnFrameRef.current,
         allowUnboundedFallback
@@ -258,36 +360,34 @@ export default function ExtraitImageSequence({
 
       if (!force && resolved.index === lastDrawnFrameRef.current) return;
 
-      const backingW = canvasEl.width;
-      const backingH = canvasEl.height;
-      const drawRect = computeContainRect(cssW, cssH, FRAME_ASPECT);
-
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.fillStyle = "#ffffff";
-      ctx.fillRect(0, 0, backingW, backingH);
-
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = "high";
-      const srcW = resolved.image.naturalWidth || PYNEST_SEQUENCE_CONFIG.width;
-      const srcH = resolved.image.naturalHeight || PYNEST_SEQUENCE_CONFIG.height;
+      const { w: srcW, h: srcH } = getSourceDimensions(resolved.source);
       const insetSrc = Math.min(SOURCE_LR_INSET_PX, Math.floor(srcW * 0.01));
-      const insetFrac = insetSrc / srcW;
-      const dx = Math.round((drawRect.x + drawRect.w * insetFrac) * dpr);
-      const dy = Math.round(drawRect.y * dpr);
-      const dw = Math.round(drawRect.w * (1 - insetFrac * 2) * dpr);
-      const dh = Math.round(drawRect.h * dpr);
-      ctx.drawImage(
-        resolved.image,
-        insetSrc,
-        0,
-        srcW - insetSrc * 2,
-        srcH,
-        dx,
-        dy,
-        dw,
-        dh
-      );
 
+      try {
+        if (force) {
+          fillWhiteBackdrop();
+        }
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "medium";
+        ctx.drawImage(
+          resolved.source,
+          insetSrc,
+          0,
+          srcW - insetSrc * 2,
+          srcH,
+          geo.dx,
+          geo.dy,
+          geo.dw,
+          geo.dh
+        );
+      } catch {
+        // Recover cleanly if a bitmap surface was invalidated
+        decodedCache.delete(resolved.index);
+        closeFrameSource(resolved.source);
+        return;
+      }
+
+      touchLru(resolved.index, resolved.source);
       lastDrawnFrameRef.current = resolved.index;
       if (!paintedOnceRef.current) {
         paintedOnceRef.current = true;
@@ -295,11 +395,144 @@ export default function ExtraitImageSequence({
       }
     };
 
+    const onFrameDecoded = (idx: number, src: DecodedFrameSource) => {
+      if (cancelled) {
+        closeFrameSource(src);
+        return;
+      }
+      touchLru(idx, src);
+      evictIfNeeded();
+
+      const desired = desiredFrameRef.current;
+      const currentDrawn = lastDrawnFrameRef.current;
+
+      if (currentDrawn === -1) {
+        if (idx <= desired || idx === 0) {
+          drawFrame(desired, true, true);
+        }
+        return;
+      }
+
+      // Only advance monotonically toward `desired` — never rewind or overshoot past `desired`
+      const advancesForward =
+        desired >= currentDrawn && idx > currentDrawn && idx <= desired;
+      const advancesBackward =
+        desired <= currentDrawn && idx < currentDrawn && idx >= desired;
+
+      if (advancesForward || advancesBackward) {
+        drawFrame(desired, false, false);
+      }
+    };
+
+    const pickNextDecodeIndex = (): number | null => {
+      const canDecode = (idx: number) =>
+        idx >= 0 &&
+        idx < FRAME_COUNT &&
+        blobs[idx] !== null &&
+        !decodedCache.has(idx) &&
+        !decodingSet.has(idx) &&
+        decodeFailed[idx] === 0;
+
+      const desired = desiredFrameRef.current;
+      const dir = scrollDirectionRef.current;
+
+      // 1. Exact desired frame first (handles both y=0 initial paint and mid-page reload)
+      if (canDecode(desired)) return desired;
+      if (lastDrawnFrameRef.current === -1 && canDecode(0)) return 0;
+
+      // 2. Immediate playhead lookahead biased in current scroll direction (up to 18 frames ahead, 8 behind)
+      for (let step = 1; step <= 18; step++) {
+        const ahead = desired + dir * step;
+        if (canDecode(ahead)) return ahead;
+        if (step <= 8) {
+          const behind = desired - dir * step;
+          if (canDecode(behind)) return behind;
+        }
+      }
+
+      // 3. Keep coarse 32-stride anchor keyframes decoded while cache has headroom so fast jumps stay instant
+      if (decodedCache.size < Math.min(28, MAX_DECODED_BITMAPS - 20)) {
+        for (let i = 0; i < FRAME_COUNT; i += 32) {
+          if (canDecode(i)) return i;
+        }
+        if (canDecode(LAST_FRAME_INDEX)) return LAST_FRAME_INDEX;
+      }
+
+      return null;
+    };
+
+    const decodeBlobViaImageElement = (idx: number, blob: Blob) => {
+      const objectUrl = URL.createObjectURL(blob);
+      const img = new window.Image();
+      img.decoding = "async";
+      let settled = false;
+      const done = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        URL.revokeObjectURL(objectUrl);
+        decodingSet.delete(idx);
+        if (cancelled) return;
+        if (ok && img.naturalWidth > 0) {
+          onFrameDecoded(idx, img);
+        } else {
+          decodeFailed[idx] = 1;
+        }
+        pumpDecodeQueue();
+      };
+      img.onload = () => done(true);
+      img.onerror = () => done(false);
+      img.src = objectUrl;
+    };
+
+    const pumpDecodeQueue = () => {
+      if (cancelled || !supportsImageBitmap) return;
+      while (decodingSet.size < MAX_DECODE_CONCURRENCY) {
+        const idx = pickNextDecodeIndex();
+        if (idx === null) break;
+        const blob = blobs[idx];
+        if (!blob) break;
+
+        decodingSet.add(idx);
+        if (!useImageBitmapDecoder) {
+          decodeBlobViaImageElement(idx, blob);
+          continue;
+        }
+
+        window
+          .createImageBitmap(blob)
+          .then((bitmap) => {
+            decodingSet.delete(idx);
+            if (cancelled) {
+              bitmap.close();
+              return;
+            }
+            onFrameDecoded(idx, bitmap);
+            pumpDecodeQueue();
+          })
+          .catch(() => {
+            if (cancelled) {
+              decodingSet.delete(idx);
+              return;
+            }
+            // Gracefully fall back to HTMLImageElement decoding if createImageBitmap rejects on this browser
+            useImageBitmapDecoder = false;
+            decodeBlobViaImageElement(idx, blob);
+          });
+      }
+    };
+
     const applyVisualState = (progress: number, forceCanvasDraw = false) => {
       const seqT = clamp01(progress / SEQUENCE_END_PROGRESS);
       const frameIdx = Math.round(seqT * LAST_FRAME_INDEX);
-      desiredFrameRef.current = frameIdx;
+      if (frameIdx !== desiredFrameRef.current) {
+        scrollDirectionRef.current = frameIdx > desiredFrameRef.current ? 1 : -1;
+        desiredFrameRef.current = frameIdx;
+      }
+
       drawFrame(frameIdx, forceCanvasDraw, forceCanvasDraw);
+      if (supportsImageBitmap) {
+        pumpDecodeQueue();
+      }
 
       // Subtle plain scroll cue fades away immediately once scrolling starts
       const cueEl = scrollCueRef.current;
@@ -326,14 +559,21 @@ export default function ExtraitImageSequence({
       }
     };
 
-    const readScrollProgress = (): number => {
-      const rect = sectionEl.getBoundingClientRect();
+    const measureScrollMetrics = () => {
       const pinTop = parseFloat(window.getComputedStyle(stickyEl).top) || 0;
       const maxScroll = Math.max(1, sectionEl.offsetHeight - stickyEl.offsetHeight);
-      return clamp01((pinTop - rect.top) / maxScroll);
+      scrollMetricsRef.current = { pinTop, maxScroll };
+    };
+
+    // Single lightweight rect.top read per scroll event (zero getComputedStyle / layout thrashing)
+    const readScrollProgress = (): number => {
+      const { pinTop, maxScroll } = scrollMetricsRef.current;
+      const rectTop = sectionEl.getBoundingClientRect().top;
+      return clamp01((pinTop - rectTop) / maxScroll);
     };
 
     const resizeCanvas = () => {
+      measureScrollMetrics();
       const rect = stageEl.getBoundingClientRect();
       const cssW = Math.max(0, Math.round(rect.width));
       const cssH = Math.max(0, Math.round(rect.height));
@@ -348,8 +588,21 @@ export default function ExtraitImageSequence({
         canvasEl.height = backingH;
       }
 
-      canvasSizeRef.current = { cssW, cssH, dpr };
+      const drawRect = computeContainRect(cssW, cssH, FRAME_ASPECT);
+      const insetFrac = SOURCE_LR_INSET_PX / PYNEST_SEQUENCE_CONFIG.width;
+      drawGeoRef.current = {
+        cssW,
+        cssH,
+        dpr,
+        dx: Math.round((drawRect.x + drawRect.w * insetFrac) * dpr),
+        dy: Math.round(drawRect.y * dpr),
+        dw: Math.round(drawRect.w * (1 - insetFrac * 2) * dpr),
+        dh: Math.round(drawRect.h * dpr),
+      };
+
+      fillWhiteBackdrop();
       updateBottleHitbox(cssW, cssH);
+
       const frameToRepaint =
         lastDrawnFrameRef.current >= 0
           ? lastDrawnFrameRef.current
@@ -364,7 +617,8 @@ export default function ExtraitImageSequence({
       }
 
       const prev = lastTickRef.current;
-      const dt = prev === null ? 1 / 60 : Math.min(0.05, Math.max(0.001, (now - prev) / 1000));
+      const dt =
+        prev === null ? 1 / 60 : Math.min(0.05, Math.max(0.001, (now - prev) / 1000));
       lastTickRef.current = now;
 
       const target = targetProgressRef.current;
@@ -398,6 +652,7 @@ export default function ExtraitImageSequence({
     };
 
     const snapToCurrentScroll = () => {
+      measureScrollMetrics();
       const p = readScrollProgress();
       targetProgressRef.current = p;
       currentProgressRef.current = p;
@@ -419,44 +674,48 @@ export default function ExtraitImageSequence({
     window.addEventListener("scroll", handleScroll, { passive: true });
     window.addEventListener("pageshow", snapToCurrentScroll);
 
-    // Progressive interleaved frame preloader with bounded concurrency & scrub-cursor priority
+    // Progressive interleaved network preloader with bounded concurrency & scrub-cursor priority
     const loadOrder = buildProgressiveFrameOrder(FRAME_COUNT);
-    const saveData = Boolean(
-      (navigator as NavigatorWithConnection).connection?.saveData
-    );
-    const concurrency = saveData ? 3 : 6;
+    const concurrency = saveData ? 3 : 8;
     const inFlight = new Set<number>();
     const attempts = new Uint8Array(FRAME_COUNT);
     const MAX_ATTEMPTS = 2;
     let cursor = 0;
 
+    const isAlreadyLoaded = (idx: number): boolean =>
+      supportsImageBitmap ? blobs[idx] !== null : decodedCache.has(idx);
+
     const canRequest = (idx: number): boolean =>
       idx >= 0 &&
       idx < FRAME_COUNT &&
-      !frames[idx] &&
+      !isAlreadyLoaded(idx) &&
       !inFlight.has(idx) &&
       attempts[idx] < MAX_ATTEMPTS;
 
-    const pickNextFrameIndex = (): number | null => {
-      // 1. Guarantee frame 0 first for seamless poster -> canvas handoff
-      if (canRequest(0)) return 0;
-
-      // 2. If user scrubbed ahead while loading, prioritize exact playhead + immediate neighbors
+    const pickNextNetworkIndex = (): number | null => {
+      // 1. If user is already mid-sequence (or scrubbed ahead while downloading), prioritize exact playhead + direction lookahead
       const desired = desiredFrameRef.current;
+      const dir = scrollDirectionRef.current;
       if (desired > 0) {
-        for (const delta of [0, -1, 1, -2, 2, -4, 4]) {
-          const candidate = desired + delta;
-          if (canRequest(candidate)) return candidate;
+        if (canRequest(desired)) return desired;
+        for (const step of [1, 2, 3, 4, 6, 8, 12]) {
+          const ahead = desired + dir * step;
+          if (canRequest(ahead)) return ahead;
+          const behind = desired - dir * step;
+          if (canRequest(behind)) return behind;
         }
       }
 
-      // 3. Follow chronological coarse-to-fine interleaved order (stride 16 -> 8 -> 4 -> 2 -> 1)
+      // 2. Guarantee frame 0 immediately for seamless poster -> canvas handoff at top of page
+      if (canRequest(0)) return 0;
+
+      // 3. Chronological coarse-to-fine interleaved order (stride 32 -> 16 -> 8 -> 4 -> 2 -> 1)
       while (cursor < loadOrder.length) {
         const idx = loadOrder[cursor++];
         if (canRequest(idx)) return idx;
       }
 
-      // 4. One final retry sweep for any frame that failed transiently on attempt 1
+      // 4. Final retry sweep for any frame that failed transiently on attempt 1
       for (let i = 0; i < loadOrder.length; i++) {
         const idx = loadOrder[i];
         if (canRequest(idx)) return idx;
@@ -465,41 +724,39 @@ export default function ExtraitImageSequence({
       return null;
     };
 
-    const onFrameDecoded = (idx: number, img: HTMLImageElement) => {
-      if (cancelled) return;
-      frames[idx] = img;
-      const desired = desiredFrameRef.current;
-      const currentDrawn = lastDrawnFrameRef.current;
-
-      if (currentDrawn === -1) {
-        if (idx <= desired || idx === 0) {
-          drawFrame(desired, true, true);
-        }
-        return;
-      }
-
-      // Only advance monotonically toward `desired` — never rewind or overshoot past `desired`
-      const advancesForward =
-        desired >= currentDrawn && idx > currentDrawn && idx <= desired;
-      const advancesBackward =
-        desired <= currentDrawn && idx < currentDrawn && idx >= desired;
-
-      if (advancesForward || advancesBackward) {
-        drawFrame(desired, true, false);
-      }
-    };
-
     const loadNext = () => {
       if (cancelled) return;
-      const idx = pickNextFrameIndex();
+      const idx = pickNextNetworkIndex();
       if (idx === null) return;
 
       inFlight.add(idx);
       attempts[idx] += 1;
+      const url = getPynestSequenceFrameUrl(idx);
 
+      if (supportsImageBitmap) {
+        fetch(url, { signal: abortController.signal })
+          .then((res) => {
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            return res.blob();
+          })
+          .then((blob) => {
+            inFlight.delete(idx);
+            if (cancelled) return;
+            blobs[idx] = blob;
+            pumpDecodeQueue();
+            loadNext();
+          })
+          .catch(() => {
+            inFlight.delete(idx);
+            if (!cancelled) loadNext();
+          });
+        return;
+      }
+
+      // Legacy fallback for browsers without createImageBitmap
       const img = new window.Image();
       img.decoding = "async";
-      img.src = getPynestSequenceFrameUrl(idx);
+      img.src = url;
 
       let settled = false;
       const finish = (ok: boolean) => {
@@ -518,7 +775,6 @@ export default function ExtraitImageSequence({
           .decode()
           .then(() => finish(true))
           .catch(() => {
-            // Fallback when decode() rejects on older Safari even after load
             if (img.complete) {
               finish(img.naturalWidth > 0);
             } else {
@@ -538,6 +794,7 @@ export default function ExtraitImageSequence({
 
     return () => {
       cancelled = true;
+      abortController.abort();
       ro.disconnect();
       window.removeEventListener("scroll", handleScroll);
       window.removeEventListener("pageshow", snapToCurrentScroll);
@@ -545,6 +802,11 @@ export default function ExtraitImageSequence({
         window.cancelAnimationFrame(rafIdRef.current);
         rafIdRef.current = null;
       }
+      for (const src of decodedCache.values()) {
+        closeFrameSource(src);
+      }
+      decodedCache.clear();
+      blobs.fill(null);
       lastTickRef.current = null;
       lastDrawnFrameRef.current = -1;
     };
