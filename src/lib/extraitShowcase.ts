@@ -32,6 +32,7 @@ export const PYNEST_SEQUENCE_CONFIG = {
   width: 720,
   height: 1280,
   basePath: "/sequences/pynest",
+  version: "204f-v2",
 } as const;
 
 export function getPynestSequenceFrameUrl(index: number): string {
@@ -40,7 +41,7 @@ export function getPynestSequenceFrameUrl(index: number): string {
     0,
     Math.min(PYNEST_SEQUENCE_CONFIG.frameCount - 1, safeIndex)
   );
-  return `${PYNEST_SEQUENCE_CONFIG.basePath}/frame-${String(clamped).padStart(3, "0")}.webp`;
+  return `${PYNEST_SEQUENCE_CONFIG.basePath}/frame-${String(clamped).padStart(3, "0")}.webp?v=${PYNEST_SEQUENCE_CONFIG.version}`;
 }
 
 export const PYNEST_FALLBACK_CONFIG = {
