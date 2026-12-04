@@ -24,11 +24,11 @@ function getSafeHref(raw: string | null | undefined): string | null {
 
 function HeroSlideItem({
   slide,
-  index,
+  shouldEagerLoad,
   onNavigateCheck,
 }: {
   slide: SlideType;
-  index: number;
+  shouldEagerLoad: boolean;
   onNavigateCheck: (e: React.MouseEvent) => void;
 }) {
   const rawUrl = "image_url" in slide ? slide.image_url : null;
@@ -49,7 +49,8 @@ function HeroSlideItem({
       alt={("title" in slide && slide.title) || "Banner Promo"}
       fill
       unoptimized
-      loading={index === 0 ? "eager" : "lazy"}
+      loading={shouldEagerLoad ? "eager" : "lazy"}
+      decoding="async"
       sizes="(min-width: 1280px) 1216px, 100vw"
       onError={() => setImgError(true)}
       className="object-cover w-full h-full pointer-events-none"
@@ -172,8 +173,10 @@ export default function HeroSlider({ banners = [], className = "" }: HeroSliderP
   const [currentSlide, setCurrentSlide] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
   const [dragOffset, setDragOffset] = useState(0);
-  const [isPaused, setIsPaused] = useState(false);
-  const [isInView, setIsInView] = useState(true);
+  const [isHovered, setIsHovered] = useState(false);
+  const [isFocusPaused, setIsFocusPaused] = useState(false);
+  const [isInView, setIsInView] = useState(false);
+  const [hasEnteredNearView, setHasEnteredNearView] = useState(false);
   const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -182,9 +185,17 @@ export default function HeroSlider({ banners = [], className = "" }: HeroSliderP
   const axisLockRef = useRef<"x" | "y" | null>(null);
   const dragOffsetRef = useRef(0);
   const didDragRef = useRef(false);
+  const clearDragFlagTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const slideCount = slides.length;
   const safeSlideIndex = slideCount > 0 ? currentSlide % slideCount : 0;
+  const isPaused = isHovered || isFocusPaused;
+
+  useEffect(() => {
+    return () => {
+      if (clearDragFlagTimerRef.current) clearTimeout(clearDragFlagTimerRef.current);
+    };
+  }, []);
 
   // Clamp index if banners array shrinks
   useEffect(() => {
@@ -203,18 +214,38 @@ export default function HeroSlider({ banners = [], className = "" }: HeroSliderP
     return () => mq.removeEventListener("change", onChange);
   }, []);
 
-  // Pause auto-slide when off-screen so it never wakes timers/repaints while scrolling elsewhere
+  // Preload banner slides when approaching viewport and pause auto-slide when off-screen
   useEffect(() => {
     const el = containerRef.current;
-    if (!el || typeof IntersectionObserver === "undefined") return;
-    const io = new IntersectionObserver(
+    if (!el || typeof IntersectionObserver === "undefined") {
+      setHasEnteredNearView(true);
+      setIsInView(true);
+      return;
+    }
+
+    const nearObserver = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting) {
+          setHasEnteredNearView(true);
+          nearObserver.disconnect();
+        }
+      },
+      { rootMargin: "450px 0px" }
+    );
+    nearObserver.observe(el);
+
+    const viewObserver = new IntersectionObserver(
       ([entry]) => {
         setIsInView(entry.isIntersecting);
       },
       { threshold: 0.1 }
     );
-    io.observe(el);
-    return () => io.disconnect();
+    viewObserver.observe(el);
+
+    return () => {
+      nearObserver.disconnect();
+      viewObserver.disconnect();
+    };
   }, []);
 
   const goNext = useCallback(() => {
@@ -301,6 +332,14 @@ export default function HeroSlider({ banners = [], className = "" }: HeroSliderP
     }
   };
 
+  const scheduleClearDidDrag = () => {
+    if (clearDragFlagTimerRef.current) clearTimeout(clearDragFlagTimerRef.current);
+    clearDragFlagTimerRef.current = setTimeout(() => {
+      didDragRef.current = false;
+      clearDragFlagTimerRef.current = null;
+    }, 0);
+  };
+
   const handleTouchEnd = () => {
     if (axisLockRef.current === "x") {
       const offset = dragOffsetRef.current;
@@ -317,6 +356,9 @@ export default function HeroSlider({ banners = [], className = "" }: HeroSliderP
     dragOffsetRef.current = 0;
     setIsDragging(false);
     setDragOffset(0);
+    if (didDragRef.current) {
+      scheduleClearDidDrag();
+    }
   };
 
   const handleMouseDown = (e: React.MouseEvent) => {
@@ -352,6 +394,9 @@ export default function HeroSlider({ banners = [], className = "" }: HeroSliderP
     } else if (offset > 50) {
       goPrev();
     }
+    if (didDragRef.current) {
+      scheduleClearDidDrag();
+    }
   };
 
   const handleNavigateCheck = useCallback((e: React.MouseEvent) => {
@@ -382,13 +427,28 @@ export default function HeroSlider({ banners = [], className = "" }: HeroSliderP
         aria-label="Banner Promo Al Parfume"
         tabIndex={slideCount > 1 ? 0 : undefined}
         onKeyDown={handleKeyDown}
-        onMouseEnter={() => setIsPaused(true)}
-        onMouseLeave={() => {
-          setIsPaused(false);
-          handleMouseUp();
+        onPointerEnter={(e) => {
+          if (e.pointerType === "mouse") setIsHovered(true);
         }}
-        onFocus={() => setIsPaused(true)}
-        onBlur={() => setIsPaused(false)}
+        onPointerLeave={(e) => {
+          if (e.pointerType === "mouse") {
+            setIsHovered(false);
+            handleMouseUp();
+          }
+        }}
+        onFocusCapture={(e) => {
+          // Only pause auto-slide for keyboard focus (:focus-visible), never sticky-pause on touch tap / mouse click
+          const target = e.target as HTMLElement | null;
+          if (target && typeof target.matches === "function" && target.matches(":focus-visible")) {
+            setIsFocusPaused(true);
+          }
+        }}
+        onBlurCapture={(e) => {
+          const nextFocused = e.relatedTarget as Node | null;
+          if (!nextFocused || !containerRef.current?.contains(nextFocused)) {
+            setIsFocusPaused(false);
+          }
+        }}
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
@@ -396,7 +456,7 @@ export default function HeroSlider({ banners = [], className = "" }: HeroSliderP
         onMouseDown={handleMouseDown}
         onMouseMove={handleMouseMove}
         onMouseUp={handleMouseUp}
-        className={`group relative w-full aspect-[16/9] overflow-hidden bg-neutral-900 select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-brandBlack ${
+        className={`group relative w-full aspect-[16/9] overflow-hidden bg-neutral-900 touch-pan-y select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-brandBlack ${
           slideCount > 1 ? "cursor-grab active:cursor-grabbing" : ""
         } ${className}`}
       >
@@ -413,7 +473,7 @@ export default function HeroSlider({ banners = [], className = "" }: HeroSliderP
             <HeroSlideItem
               key={slide.id}
               slide={slide}
-              index={index}
+              shouldEagerLoad={index === 0 || hasEnteredNearView}
               onNavigateCheck={handleNavigateCheck}
             />
           ))}

@@ -120,7 +120,7 @@ export async function POST(request: NextRequest) {
             `${KOMERCE_BASE}/destination/domestic-destination?search=${encodeURIComponent(query)}`,
             {
               headers: { key: API_KEY },
-              signal: AbortSignal.timeout(3000),
+              signal: AbortSignal.timeout(2500),
               next: { revalidate: 86400 },
             }
           );
@@ -182,7 +182,7 @@ export async function POST(request: NextRequest) {
                   "Content-Type": "application/x-www-form-urlencoded",
                 },
                 body: formData.toString(),
-                signal: AbortSignal.timeout(3500),
+                signal: AbortSignal.timeout(2500),
                 next: { revalidate: 43200 }, // Cache identical POST in Next.js Data Cache for 12 hours
               });
 

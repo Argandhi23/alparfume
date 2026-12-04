@@ -1,6 +1,6 @@
 "use client";
 
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
 type Theme = "light" | "dark";
@@ -14,46 +14,57 @@ const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [theme, setTheme] = useState<Theme>("light");
+  const themeRef = useRef<Theme>("light");
 
   useEffect(() => {
     try {
       const savedTheme = localStorage.getItem("theme");
       if (savedTheme === "dark" || savedTheme === "light") {
+        themeRef.current = savedTheme;
         setTheme(savedTheme);
         document.documentElement.setAttribute("data-theme", savedTheme);
       } else {
+        themeRef.current = "light";
         document.documentElement.setAttribute("data-theme", "light");
       }
     } catch {
+      themeRef.current = "light";
       document.documentElement.setAttribute("data-theme", "light");
     }
   }, []);
 
   const toggleTheme = useCallback(() => {
-    setTheme((prevTheme) => {
-      const nextTheme: Theme = prevTheme === "light" ? "dark" : "light";
-      const applyTheme = () => {
-        try {
-          localStorage.setItem("theme", nextTheme);
-        } catch {
-          // Ignore private browsing errors
-        }
-        document.documentElement.setAttribute("data-theme", nextTheme);
-      };
+    const nextTheme: Theme = themeRef.current === "light" ? "dark" : "light";
+    themeRef.current = nextTheme;
 
-      if (typeof document !== "undefined" && typeof document.startViewTransition === "function") {
-        document.startViewTransition(() => {
-          applyTheme();
+    const applyThemeDom = () => {
+      try {
+        localStorage.setItem("theme", nextTheme);
+      } catch {
+        // Ignore private browsing errors
+      }
+      document.documentElement.setAttribute("data-theme", nextTheme);
+    };
+
+    if (typeof document !== "undefined" && typeof document.startViewTransition === "function") {
+      try {
+        const transition = document.startViewTransition(() => {
+          applyThemeDom();
           flushSync(() => {
             setTheme(nextTheme);
           });
         });
-        return prevTheme;
+        transition.finished.catch(() => {
+          // Ignore aborted view transitions on rapid double-toggles
+        });
+        return;
+      } catch {
+        // Fallback below if startViewTransition throws
       }
+    }
 
-      applyTheme();
-      return nextTheme;
-    });
+    applyThemeDom();
+    setTheme(nextTheme);
   }, []);
 
   const value = useMemo<ThemeContextType>(

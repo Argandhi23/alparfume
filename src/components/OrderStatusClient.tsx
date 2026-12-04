@@ -76,6 +76,7 @@ export default function OrderStatusClient({ orderId, initialOrder }: OrderStatus
   const [order, setOrder] = useState<OrderIntent | null>(initialOrder);
   const [isMounted, setIsMounted] = useState(false);
   const [copiedResi, setCopiedResi] = useState(false);
+  const [copiedAmount, setCopiedAmount] = useState(false);
   const [uploadingProof, setUploadingProof] = useState(false);
   const [proofUrl, setProofUrl] = useState<string | null>(initialOrder?.payment_proof_url || null);
   const [uploadSuccess, setUploadSuccess] = useState(false);
@@ -138,36 +139,7 @@ export default function OrderStatusClient({ orderId, initialOrder }: OrderStatus
         console.error("Local storage load error:", err);
       }
     }
-
-    // 2. Smart Visibility-Aware Polling (Protects Supabase Free Tier Egress & Connection Limits)
-    // Skip redundant immediate fetch if SSR already provided initialOrder; refresh on interval & tab focus.
-    if (!initialOrder) {
-      fetchOrderFromDb();
-    }
-    const interval = setInterval(() => {
-      if (isCompletedRef.current) return;
-      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
-        return;
-      }
-      fetchOrderFromDb();
-    }, 10000);
-
-    const handleVisibilityOrFocus = () => {
-      if (isCompletedRef.current) return;
-      if (typeof document === "undefined" || document.visibilityState === "visible") {
-        fetchOrderFromDb();
-      }
-    };
-
-    window.addEventListener("focus", handleVisibilityOrFocus);
-    document.addEventListener("visibilitychange", handleVisibilityOrFocus);
-
-    return () => {
-      clearInterval(interval);
-      window.removeEventListener("focus", handleVisibilityOrFocus);
-      document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
-    };
-  }, [orderId, initialOrder, fetchOrderFromDb]);
+  }, [orderId, initialOrder]);
 
   const handleCopyResi = (resi: string) => {
     navigator.clipboard.writeText(resi);
@@ -175,8 +147,16 @@ export default function OrderStatusClient({ orderId, initialOrder }: OrderStatus
     setTimeout(() => setCopiedResi(false), 2000);
   };
 
+  const handleCopyAmount = (amount: number) => {
+    const pureAmount = String(Math.round(amount));
+    navigator.clipboard?.writeText(pureAmount).catch(() => {});
+    setCopiedAmount(true);
+    setTimeout(() => setCopiedAmount(false), 2000);
+  };
+
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
 
     if (!file.type.startsWith("image/")) {
@@ -286,6 +266,37 @@ export default function OrderStatusClient({ orderId, initialOrder }: OrderStatus
   const isShipped = !!effectiveTrackingNumber || localFulfill.includes("shipped") || rawTopFulfill.includes("shipped") || rawTopFulfill.includes("kirim") || rawMetaFulfill.includes("shipped") || rawMetaFulfill.includes("kirim");
   const isCompleted = rawTopFulfill.includes("completed") || rawTopFulfill.includes("selesai") || rawMetaFulfill.includes("completed") || rawMetaFulfill.includes("selesai") || localFulfill.includes("completed") || localFulfill.includes("selesai") || itemsJsonStr.includes("completed") || itemsJsonStr.includes("selesai");
   isCompletedRef.current = isCompleted;
+
+  // Smart Visibility-Aware Polling — automatically tears down timer & listeners once order is completed
+  useEffect(() => {
+    if (isCompleted) return;
+
+    if (!initialOrder) {
+      fetchOrderFromDb();
+    }
+
+    const interval = setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        return;
+      }
+      fetchOrderFromDb();
+    }, 10000);
+
+    const handleVisibilityOrFocus = () => {
+      if (typeof document === "undefined" || document.visibilityState === "visible") {
+        fetchOrderFromDb();
+      }
+    };
+
+    window.addEventListener("focus", handleVisibilityOrFocus);
+    document.addEventListener("visibilitychange", handleVisibilityOrFocus);
+
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener("focus", handleVisibilityOrFocus);
+      document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
+    };
+  }, [isCompleted, initialOrder, fetchOrderFromDb]);
   const isReadyForPickup = localFulfill.includes("ready") || localFulfill.includes("siap") || rawTopFulfill.includes("ready") || rawTopFulfill.includes("siap") || rawMetaFulfill.includes("ready") || rawMetaFulfill.includes("siap") || itemsJsonStr.includes("ready_for_pickup");
   const isProcessing = isPaid || rawTopFulfill.includes("process") || rawTopFulfill.includes("kemas") || rawMetaFulfill.includes("process") || rawMetaFulfill.includes("kemas");
 
@@ -616,6 +627,27 @@ export default function OrderStatusClient({ orderId, initialOrder }: OrderStatus
                   ) : (
                     <div className="w-[240px] h-[272px] flex items-center justify-center">
                       <Loader2 className="w-6 h-6 animate-spin text-neutral-400" />
+                    </div>
+                  )}
+
+                  {grandTotal > 0 && (
+                    <div className="w-full flex items-center justify-between gap-2 bg-neutral-50 border border-neutral-200 rounded-xl px-3 py-2">
+                      <div>
+                        <span className="text-[10px] uppercase tracking-wider text-neutral-500 block">
+                          Total Pembayaran
+                        </span>
+                        <span className="font-mono font-bold text-sm text-brandBlack">
+                          {formatRupiah(grandTotal)}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyAmount(grandTotal)}
+                        className="px-2.5 py-1.5 bg-white hover:bg-neutral-100 border border-neutral-300 text-neutral-800 rounded-lg text-[10px] font-bold uppercase tracking-wider flex items-center gap-1 transition-colors cursor-pointer shrink-0"
+                      >
+                        {copiedAmount ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                        {copiedAmount ? "Tersalin" : "Salin Nominal"}
+                      </button>
                     </div>
                   )}
 

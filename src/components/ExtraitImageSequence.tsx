@@ -29,9 +29,9 @@ const SCROLL_CUE_END_PROGRESS = 0.055;
 const REVEAL_INTERACTIVE_THRESHOLD = 0.35;
 
 // Exponential smoothing rate (per second) — turns stepped mouse-wheel clicks into silky 60/120Hz playback
-// while keeping trackpad & touch momentum tightly responsive.
-const PLAYHEAD_SMOOTH_RATE = 10.5;
-const PLAYHEAD_SETTLE_EPSILON = 0.00015;
+// while keeping slow thumb & trackpad scrolling tightly responsive.
+const PLAYHEAD_SMOOTH_RATE = 12.5;
+const PLAYHEAD_SETTLE_EPSILON = 0.0001;
 
 // Crop 2px horizontal margin inside the 576px source so lossy WebP edge rounding never shows against #ffffff.
 const SOURCE_LR_INSET_PX = 2;
@@ -98,9 +98,10 @@ function getSourceDimensions(src: DecodedFrameSource): { w: number; h: number } 
 }
 
 /**
- * Progressive interleaved loading order strictly in chronological passes:
- * Coarse keyframes (stride 32 -> 16 -> 8 -> 4 -> 2 -> 1) so scrubbing works immediately
- * without ever jumping ahead to the final revealed bottle and rewinding.
+ * Runway-first + progressive interleaved loading order:
+ * 1. Frame 0 + opening runway (1..24) so slow scrolling from y=0 is silky 60fps immediately on 4G.
+ * 2. Coarse stride-32 anchors + final hero frame so fast scrubbing works immediately.
+ * 3. Remaining progressive passes (stride 16 -> 8 -> 4 -> 2 -> 1) in chronological order.
  */
 function buildProgressiveFrameOrder(total: number): number[] {
   const seen = new Set<number>();
@@ -111,6 +112,12 @@ function buildProgressiveFrameOrder(total: number): number[] {
     seen.add(idx);
     order.push(idx);
   };
+
+  // Immediate contiguous opening runway so slow scroll from the top never steps on stride-32 gaps
+  const openingRunway = Math.min(total - 1, 24);
+  for (let i = 0; i <= openingRunway; i++) {
+    push(i);
+  }
 
   for (const stride of [32, 16, 8, 4, 2, 1]) {
     for (let i = 0; i < total; i += stride) {
@@ -288,6 +295,7 @@ export default function ExtraitImageSequence({
     const decodeFailed = new Uint8Array(FRAME_COUNT);
     const MAX_DECODE_CONCURRENCY = lowMemDevice ? 3 : 5;
     let useImageBitmapDecoder = supportsImageBitmap;
+    let consecutiveBitmapErrors = 0;
 
     const touchLru = (idx: number, src: DecodedFrameSource) => {
       if (decodedCache.has(idx)) {
@@ -300,15 +308,17 @@ export default function ExtraitImageSequence({
       if (!supportsImageBitmap || decodedCache.size <= MAX_DECODED_BITMAPS) return;
       const desired = desiredFrameRef.current;
       const drawn = lastDrawnFrameRef.current;
+      const dir = scrollDirectionRef.current;
 
       for (const [key, src] of decodedCache) {
         if (decodedCache.size <= MAX_DECODED_BITMAPS) break;
+        const delta = (key - desired) * dir;
         // Keep anchor frames, currently painted frame, and active playhead neighborhood hot
         if (
           key === 0 ||
           key === LAST_FRAME_INDEX ||
           key === drawn ||
-          Math.abs(key - desired) <= 14
+          (delta >= -12 && delta <= 24)
         ) {
           continue;
         }
@@ -434,14 +444,25 @@ export default function ExtraitImageSequence({
         decodeFailed[idx] === 0;
 
       const desired = desiredFrameRef.current;
+      const currentDrawn = lastDrawnFrameRef.current;
       const dir = scrollDirectionRef.current;
 
       // 1. Exact desired frame first (handles both y=0 initial paint and mid-page reload)
       if (canDecode(desired)) return desired;
-      if (lastDrawnFrameRef.current === -1 && canDecode(0)) return 0;
+      if (currentDrawn === -1 && canDecode(0)) return 0;
 
-      // 2. Immediate playhead lookahead biased in current scroll direction (up to 18 frames ahead, 8 behind)
-      for (let step = 1; step <= 18; step++) {
+      // 2. If canvas is lagging behind desired (e.g. slow 4G where blobs arrive slightly behind playhead),
+      // immediately decode the downloaded frame closest to desired between currentDrawn and desired
+      // so playback never stalls waiting for ahead-of-playhead frames.
+      if (currentDrawn >= 0 && currentDrawn !== desired) {
+        const gapStep = desired > currentDrawn ? -1 : 1;
+        for (let idx = desired + gapStep; idx !== currentDrawn; idx += gapStep) {
+          if (canDecode(idx)) return idx;
+        }
+      }
+
+      // 3. Immediate playhead lookahead biased in current scroll direction (up to 24 frames ahead, 8 behind)
+      for (let step = 1; step <= 24; step++) {
         const ahead = desired + dir * step;
         if (canDecode(ahead)) return ahead;
         if (step <= 8) {
@@ -450,7 +471,7 @@ export default function ExtraitImageSequence({
         }
       }
 
-      // 3. Keep coarse 32-stride anchor keyframes decoded while cache has headroom so fast jumps stay instant
+      // 4. Keep coarse 32-stride anchor keyframes decoded while cache has headroom so fast jumps stay instant
       if (decodedCache.size < Math.min(28, MAX_DECODED_BITMAPS - 20)) {
         for (let i = 0; i < FRAME_COUNT; i += 32) {
           if (canDecode(i)) return i;
@@ -501,6 +522,7 @@ export default function ExtraitImageSequence({
         window
           .createImageBitmap(blob)
           .then((bitmap) => {
+            consecutiveBitmapErrors = 0;
             decodingSet.delete(idx);
             if (cancelled) {
               bitmap.close();
@@ -514,8 +536,11 @@ export default function ExtraitImageSequence({
               decodingSet.delete(idx);
               return;
             }
-            // Gracefully fall back to HTMLImageElement decoding if createImageBitmap rejects on this browser
-            useImageBitmapDecoder = false;
+            // Retry this frame via HTMLImageElement; only switch globally after repeated createImageBitmap failures
+            consecutiveBitmapErrors += 1;
+            if (consecutiveBitmapErrors >= 3) {
+              useImageBitmapDecoder = false;
+            }
             decodeBlobViaImageElement(idx, blob);
           });
       }
@@ -572,7 +597,7 @@ export default function ExtraitImageSequence({
       return clamp01((pinTop - rectTop) / maxScroll);
     };
 
-    const resizeCanvas = () => {
+    const resizeCanvas = (forceRepaint = false) => {
       measureScrollMetrics();
       const rect = stageEl.getBoundingClientRect();
       const cssW = Math.max(0, Math.round(rect.width));
@@ -580,8 +605,17 @@ export default function ExtraitImageSequence({
       if (cssW === 0 || cssH === 0) return;
 
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const prevGeo = drawGeoRef.current;
       const backingW = Math.max(1, Math.round(cssW * dpr));
       const backingH = Math.max(1, Math.round(cssH * dpr));
+      const dimensionsUnchanged =
+        !forceRepaint &&
+        prevGeo.cssW === cssW &&
+        prevGeo.cssH === cssH &&
+        prevGeo.dpr === dpr &&
+        canvasEl.width === backingW &&
+        canvasEl.height === backingH;
+      if (dimensionsUnchanged) return;
 
       if (canvasEl.width !== backingW || canvasEl.height !== backingH) {
         canvasEl.width = backingW;
@@ -660,7 +694,7 @@ export default function ExtraitImageSequence({
     };
 
     // Initial measurement & exact snap (handles mid-page refresh & Back navigation seamlessly)
-    resizeCanvas();
+    resizeCanvas(true);
     snapToCurrentScroll();
 
     const ro = new ResizeObserver(() => {
@@ -693,23 +727,36 @@ export default function ExtraitImageSequence({
       attempts[idx] < MAX_ATTEMPTS;
 
     const pickNextNetworkIndex = (): number | null => {
-      // 1. If user is already mid-sequence (or scrubbed ahead while downloading), prioritize exact playhead + direction lookahead
+      // 1. Always prioritize exact playhead + interleaved directional lookahead (even at y=0):
+      // Fetch leading-edge strides (+2, +4, +8, +14, +20) alongside contiguous (+1..+24)
+      // so slow scrolling gets full 60fps AND medium scrolling on 4G never falls behind the playhead.
       const desired = desiredFrameRef.current;
       const dir = scrollDirectionRef.current;
-      if (desired > 0) {
-        if (canRequest(desired)) return desired;
-        for (const step of [1, 2, 3, 4, 6, 8, 12]) {
+      if (canRequest(desired)) return desired;
+      if (desired === 0) {
+        // At rest on y=0: prefetch contiguous opening runway 1..24 first so starting to scroll is instant 60fps
+        for (let step = 1; step <= 24; step++) {
+          if (canRequest(step)) return step;
+        }
+      } else {
+        for (const lead of [2, 4, 8, 14, 20]) {
+          const ahead = desired + dir * lead;
+          if (canRequest(ahead)) return ahead;
+        }
+        for (let step = 1; step <= 24; step++) {
           const ahead = desired + dir * step;
           if (canRequest(ahead)) return ahead;
-          const behind = desired - dir * step;
-          if (canRequest(behind)) return behind;
+          if (step <= 6) {
+            const behind = desired - dir * step;
+            if (canRequest(behind)) return behind;
+          }
         }
       }
 
-      // 2. Guarantee frame 0 immediately for seamless poster -> canvas handoff at top of page
+      // 2. Guarantee frame 0 immediately for seamless poster -> canvas handoff
       if (canRequest(0)) return 0;
 
-      // 3. Chronological coarse-to-fine interleaved order (stride 32 -> 16 -> 8 -> 4 -> 2 -> 1)
+      // 3. Runway-first & coarse-to-fine chronological order (0..24 -> stride 32 -> 16 -> 8 -> 4 -> 2 -> 1)
       while (cursor < loadOrder.length) {
         const idx = loadOrder[cursor++];
         if (canRequest(idx)) return idx;
@@ -734,7 +781,7 @@ export default function ExtraitImageSequence({
       const url = getPynestSequenceFrameUrl(idx);
 
       if (supportsImageBitmap) {
-        fetch(url, { signal: abortController.signal })
+        fetch(url, { signal: abortController.signal, cache: "force-cache" })
           .then((res) => {
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
             return res.blob();

@@ -15,6 +15,16 @@ interface SearchModalProps {
 // Module-level in-memory cache for search products within browser session
 let searchProductsCache: ProductWithVariants[] | null = null;
 
+const searchIdrFormatter = new Intl.NumberFormat("id-ID", {
+  style: "currency",
+  currency: "IDR",
+  maximumFractionDigits: 0,
+});
+
+function formatRupiah(num: number): string {
+  return searchIdrFormatter.format(num);
+}
+
 export default function SearchModal({ isOpen, onClose }: SearchModalProps) {
   const [query, setQuery] = useState("");
   const [products, setProducts] = useState<ProductWithVariants[]>(searchProductsCache || []);
@@ -134,14 +144,6 @@ export default function SearchModal({ isOpen, onClose }: SearchModalProps) {
         return nameMatch || descMatch || notesMatch || variantMatch;
       })
     : [];
-
-  const formatRupiah = (num: number) => {
-    return new Intl.NumberFormat("id-ID", {
-      style: "currency",
-      currency: "IDR",
-      maximumFractionDigits: 0,
-    }).format(num);
-  };
 
   const getLowestPrice = (product: ProductWithVariants) => {
     const variantsList: ProductVariant[] =

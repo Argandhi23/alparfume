@@ -2,10 +2,25 @@
 
 import { useState, useEffect, useRef, useCallback } from "react";
 import { supabase, Category, Banner } from "@/lib/supabase";
+import { sanitizeImageUrl } from "@/lib/imageHelper";
 import { 
   Plus, Edit2, Trash2, Loader2, X
 } from "lucide-react";
 import Image from "next/image";
+
+function getErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (
+    typeof err === "object" &&
+    err !== null &&
+    "message" in err &&
+    typeof (err as { message?: unknown }).message === "string" &&
+    (err as { message: string }).message.trim().length > 0
+  ) {
+    return (err as { message: string }).message;
+  }
+  return fallback;
+}
 
 export default function CategoriesPage() {
   const [categories, setCategories] = useState<Category[]>([]);
@@ -57,7 +72,8 @@ export default function CategoriesPage() {
       const { data, error } = await supabase
         .from("categories")
         .select("*")
-        .order("sort_order", { ascending: true });
+        .order("sort_order", { ascending: true })
+        .order("created_at", { ascending: true });
       if (!error && data) {
         setCategories(data);
       }
@@ -71,7 +87,8 @@ export default function CategoriesPage() {
       const { data, error } = await supabase
         .from("banners")
         .select("*")
-        .order("sort_order", { ascending: true });
+        .order("sort_order", { ascending: true })
+        .order("created_at", { ascending: true });
       if (!error && data) {
         setBanners(data);
       }
@@ -164,7 +181,7 @@ export default function CategoriesPage() {
   const [croppingImage, setCroppingImage] = useState(false);
 
   const handleCropSave = async () => {
-    if (!imageRef.current) return;
+    if (!imageRef.current || imageRef.current.naturalWidth <= 0) return;
     setCroppingImage(true);
     try {
       const { containerW } = getCropContainerDimensions();
@@ -263,7 +280,7 @@ export default function CategoriesPage() {
       fetchBanners();
     } catch (err) {
       console.error("Gagal mengubah status banner:", err);
-      alert("Gagal mengubah status banner. Silakan coba lagi.");
+      alert(getErrorMessage(err, "Gagal mengubah status banner. Silakan coba lagi."));
     }
   };
 
@@ -302,11 +319,13 @@ export default function CategoriesPage() {
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {banners.map((b) => (
+            {banners.map((b) => {
+              const safeBannerImg = sanitizeImageUrl(b.image_url);
+              return (
               <div key={b.id} className="bg-white border border-neutral-200 rounded-2xl overflow-hidden shadow-sm flex flex-col justify-between">
                 <div className="relative aspect-[16/9] bg-neutral-100 border-b border-neutral-100">
-                  {b.image_url ? (
-                    <Image src={b.image_url} alt={b.title || "Banner"} fill unoptimized className="object-cover" />
+                  {safeBannerImg ? (
+                    <Image src={safeBannerImg} alt={b.title || "Banner"} fill unoptimized className="object-cover" />
                   ) : (
                     <div className="absolute inset-0 flex items-center justify-center text-neutral-400 text-xs italic">Tanpa Gambar</div>
                   )}
@@ -362,7 +381,8 @@ export default function CategoriesPage() {
                   </div>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
@@ -399,11 +419,13 @@ export default function CategoriesPage() {
           </div>
         ) : (
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
-            {categories.map((cat) => (
+            {categories.map((cat) => {
+              const safeCatImg = sanitizeImageUrl(cat.image_url);
+              return (
               <div key={cat.id} className="bg-white border border-neutral-200 rounded-2xl p-4 space-y-3 shadow-sm flex flex-col justify-between">
                 <div className="relative aspect-[3/4] bg-neutral-50 rounded-xl overflow-hidden border border-neutral-100">
-                  {cat.image_url ? (
-                    <Image src={cat.image_url} alt={cat.name} fill className="object-cover" />
+                  {safeCatImg ? (
+                    <Image src={safeCatImg} alt={cat.name} fill unoptimized className="object-cover" />
                   ) : (
                     <div className="absolute inset-0 flex items-center justify-center text-neutral-300 text-[10px] uppercase font-bold">No Image</div>
                   )}
@@ -443,7 +465,8 @@ export default function CategoriesPage() {
                   </button>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
@@ -491,8 +514,7 @@ export default function CategoriesPage() {
                   setIsBannerModalOpen(false);
                   fetchBanners();
                 } catch (err: unknown) {
-                  const msg = err instanceof Error ? err.message : "Gagal menyimpan banner";
-                  alert(msg);
+                  alert(getErrorMessage(err, "Gagal menyimpan banner"));
                 } finally {
                   setSavingBanner(false);
                 }
@@ -648,8 +670,7 @@ export default function CategoriesPage() {
                   setIsCategoryModalOpen(false);
                   fetchCategories();
                 } catch (err: unknown) {
-                  const msg = err instanceof Error ? err.message : "Gagal menyimpan kategori";
-                  alert(msg);
+                  alert(getErrorMessage(err, "Gagal menyimpan kategori"));
                 } finally {
                   setSavingCategory(false);
                 }

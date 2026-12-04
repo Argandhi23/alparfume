@@ -464,7 +464,7 @@ export async function POST(request: NextRequest) {
         }
 
         const currentNotes = sanitizedOrderNotes ? `${sanitizedOrderNotes} | ${waStatusTag}` : waStatusTag;
-        await Promise.all([
+        const [notesRes, logRes] = await Promise.all([
           serviceClient
             .from("orders")
             .update({ order_notes: currentNotes })
@@ -478,6 +478,12 @@ export async function POST(request: NextRequest) {
               changed_by: "system_fonnte",
             }]),
         ]);
+        if (notesRes.error) {
+          console.warn("[Fonnte] Failed to update order_notes:", notesRes.error.message);
+        }
+        if (logRes.error) {
+          console.warn("[Fonnte] Failed to insert order_status_log:", logRes.error.message);
+        }
       } catch (waErr) {
         console.error("[Fonnte] Error during automated WA dispatch:", waErr);
       }

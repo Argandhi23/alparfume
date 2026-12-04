@@ -132,10 +132,15 @@ export default function TestimonialsSection({ testimonials }: TestimonialsSectio
       {/* Carousel Container */}
       <div
         className="relative group"
-        onMouseEnter={() => setIsPaused(true)}
-        onMouseLeave={() => setIsPaused(false)}
+        onPointerEnter={(e) => {
+          if (e.pointerType === "mouse") setIsPaused(true);
+        }}
+        onPointerLeave={(e) => {
+          if (e.pointerType === "mouse") setIsPaused(false);
+        }}
         onTouchStart={() => setIsPaused(true)}
         onTouchEnd={() => setIsPaused(false)}
+        onTouchCancel={() => setIsPaused(false)}
       >
         {/* Left Arrow (Desktop) */}
         {canScrollLeft && (

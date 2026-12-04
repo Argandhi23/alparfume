@@ -33,7 +33,8 @@ async function getCategories() {
     const { data, error } = await supabase
       .from("categories")
       .select("*")
-      .order("sort_order", { ascending: true });
+      .order("sort_order", { ascending: true })
+      .order("created_at", { ascending: true });
 
     if (error) {
       console.error("Error fetching categories:", error);
@@ -53,7 +54,8 @@ async function getBanners() {
       .from("banners")
       .select("*")
       .eq("is_active", true)
-      .order("sort_order", { ascending: true });
+      .order("sort_order", { ascending: true })
+      .order("created_at", { ascending: true });
 
     if (error) {
       console.error("Error fetching banners:", error);

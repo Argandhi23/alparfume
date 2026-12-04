@@ -86,6 +86,39 @@ function capitalizeWords(str: string) {
     .join(" ");
 }
 
+function normalizeProvinceName(str: string): string {
+  const cleaned = str
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, "")
+    .replace(/\./g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (cleaned === "nanggroe aceh darussalam" || cleaned === "nad") return "aceh";
+  if (cleaned === "bangka belitung") return "kepulauan bangka belitung";
+  return cleaned;
+}
+
+function matchEmsifaProvince(
+  provs: EmsifaItem[],
+  provinceName: string | null,
+  provinceId: string | null
+): EmsifaItem | undefined {
+  if (provinceName) {
+    const targetNorm = normalizeProvinceName(provinceName);
+    const byExact = provs.find((p) => normalizeProvinceName(p.name) === targetNorm);
+    if (byExact) return byExact;
+    const byPartial = provs.find((p) => {
+      const pNorm = normalizeProvinceName(p.name);
+      return pNorm.includes(targetNorm) || targetNorm.includes(pNorm);
+    });
+    if (byPartial) return byPartial;
+  }
+  if (provinceId) {
+    return provs.find((p) => p.id === provinceId);
+  }
+  return undefined;
+}
+
 async function fetchEmsifaProvinces(): Promise<EmsifaItem[] | null> {
   const cached = getCachedRegion("emsifa:provinces") as EmsifaItem[] | null;
   if (cached) return cached;
@@ -182,20 +215,20 @@ export async function GET(request: NextRequest) {
       const cached = getCachedRegion(cacheKey);
       if (cached) return jsonWithRegionCache(cached);
 
-      // Level 1: Fast EMSIFA regencies (direct by 2-digit Kemendagri provinceId, or name match)
+      // Level 1: Fast EMSIFA regencies (resolve by provinceName first to avoid RajaOngkir vs Kemendagri ID collisions such as "11" = Jawa Timur vs Aceh)
       try {
-        let targetProvId = provinceId && /^\d{2}$/.test(provinceId) ? provinceId : null;
+        let targetProvId: string | null = null;
 
-        if (!targetProvId && provinceName) {
+        if (provinceName) {
           const provs = await fetchEmsifaProvinces();
           if (provs) {
-            const matched = provs.find(p =>
-              p.id === provinceId ||
-              p.name.toLowerCase() === provinceName.toLowerCase() ||
-              capitalizeWords(p.name).toLowerCase() === provinceName.toLowerCase()
-            );
+            const matched = matchEmsifaProvince(provs, provinceName, provinceId);
             if (matched) targetProvId = matched.id;
           }
+        }
+
+        if (!targetProvId && provinceId && /^\d{2}$/.test(provinceId)) {
+          targetProvId = provinceId;
         }
 
         if (targetProvId) {
@@ -283,8 +316,17 @@ export async function GET(request: NextRequest) {
       const cached = getCachedRegion(cacheKey);
       if (cached) return jsonWithRegionCache(cached);
 
-      // Level 1: Direct EMSIFA District lookup when cityId is an EMSIFA 4-digit ID
-      if (cityId && /^\d{4}$/.test(cityId)) {
+      // Level 1: Direct EMSIFA District lookup when cityId is an EMSIFA 4-digit ID consistent with provinceName (if supplied)
+      let canUseDirectEmsifaCityId = Boolean(cityId && /^\d{4}$/.test(cityId));
+      if (canUseDirectEmsifaCityId && provinceName && cityId) {
+        const provData = await fetchEmsifaProvinces();
+        const matchedProv = provData ? matchEmsifaProvince(provData, provinceName, null) : undefined;
+        if (matchedProv && !cityId.startsWith(matchedProv.id)) {
+          canUseDirectEmsifaCityId = false;
+        }
+      }
+
+      if (canUseDirectEmsifaCityId && cityId) {
         try {
           const distRes = await fetch(`${EMSIFA_BASE}/districts/${encodeURIComponent(cityId)}.json`, {
             signal: AbortSignal.timeout(3000),
@@ -311,9 +353,7 @@ export async function GET(request: NextRequest) {
         try {
           const provData = await fetchEmsifaProvinces();
           if (provData) {
-            const emsifaProv = provData.find(
-              p => p.name.toLowerCase() === provinceName.toLowerCase() || capitalizeWords(p.name).toLowerCase() === provinceName.toLowerCase()
-            );
+            const emsifaProv = matchEmsifaProvince(provData, provinceName, null);
 
             if (emsifaProv) {
               const cityRes = await fetch(`${EMSIFA_BASE}/regencies/${emsifaProv.id}.json`, {

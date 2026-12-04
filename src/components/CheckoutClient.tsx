@@ -78,7 +78,9 @@ export function CheckoutClient() {
 
   const [directProduct, setDirectProduct] = useState<ProductWithVariants | null>(null);
   const [directVariant, setDirectVariant] = useState<ProductVariant | null>(null);
-  const [loadingDirectProduct, setLoadingDirectProduct] = useState(!!directProductSlug);
+  const [loadingDirectProduct, setLoadingDirectProduct] = useState(
+    () => Boolean(directProductSlug) && cartItems.length === 0
+  );
   const [liveVariantPrices, setLiveVariantPrices] = useState<Record<string, number>>({});
 
   // Sync cart item prices once per unique slug set against live Supabase DB so manipulated/stale localStorage prices are corrected immediately
@@ -126,30 +128,38 @@ export function CheckoutClient() {
 
   // Fetch direct product if requested via query string and cart is empty
   useEffect(() => {
-    if (directProductSlug && cartItems.length === 0) {
-      setLoadingDirectProduct(true);
-      (async () => {
-        try {
-          const { data } = await supabase
-            .from("products")
-            .select("*, product_variants(*)")
-            .eq("slug", directProductSlug)
-            .single();
-
-          if (data) {
-            setDirectProduct(data as ProductWithVariants);
-            const foundVariant =
-              data.product_variants?.find((v: ProductVariant) => v.size_ml === directSizeMl) ||
-              data.product_variants?.[0];
-            setDirectVariant(foundVariant || null);
-          }
-        } catch (err) {
-          console.error("Fetch direct product error:", err);
-        } finally {
-          setLoadingDirectProduct(false);
-        }
-      })();
+    if (!directProductSlug || cartItems.length > 0) {
+      setLoadingDirectProduct(false);
+      return;
     }
+
+    let active = true;
+    setLoadingDirectProduct(true);
+    (async () => {
+      try {
+        const { data } = await supabase
+          .from("products")
+          .select("*, product_variants(*)")
+          .eq("slug", directProductSlug)
+          .single();
+
+        if (active && data) {
+          setDirectProduct(data as ProductWithVariants);
+          const foundVariant =
+            data.product_variants?.find((v: ProductVariant) => v.size_ml === directSizeMl) ||
+            data.product_variants?.[0];
+          setDirectVariant(foundVariant || null);
+        }
+      } catch (err) {
+        console.error("Fetch direct product error:", err);
+      } finally {
+        if (active) setLoadingDirectProduct(false);
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
   }, [directProductSlug, directSizeMl, cartItems.length]);
 
   const isCartMode = cartItems.length > 0 || !directProduct;
@@ -194,6 +204,8 @@ export function CheckoutClient() {
   const [provinces, setProvinces] = useState<RegionOption[]>([]);
   const [cities, setCities] = useState<RegionOption[]>([]);
   const [subdistricts, setSubdistricts] = useState<RegionOption[]>([]);
+  const [loadingCities, setLoadingCities] = useState(false);
+  const [loadingSubdistricts, setLoadingSubdistricts] = useState(false);
 
   const [selectedProvince, setSelectedProvince] = useState<RegionOption | null>(null);
   const [cityDistrict, setCityDistrict] = useState<RegionOption | null>(null);
@@ -219,7 +231,10 @@ export function CheckoutClient() {
     }
     const controller = new AbortController();
     fetch("/api/shipping/regions?type=provinces", { signal: controller.signal })
-      .then((r) => r.json())
+      .then((r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json();
+      })
       .then((d) => {
         if (Array.isArray(d) && d.length > 0) {
           cachedProvincesList = d;
@@ -245,14 +260,17 @@ export function CheckoutClient() {
     setSelectedKecamatan(null);
     setCities([]);
     setSubdistricts([]);
+    setLoadingSubdistricts(false);
     if (provId) {
       const cachedCities = cachedCitiesByProv.get(provId);
       if (cachedCities) {
+        setLoadingCities(false);
         setCities(cachedCities);
         return;
       }
       const controller = new AbortController();
       citiesAbortRef.current = controller;
+      setLoadingCities(true);
       const provName = prov?.province || prov?.name || "";
       fetch(
         `/api/shipping/regions?type=cities&province_id=${encodeURIComponent(provId)}&province_name=${encodeURIComponent(
@@ -260,16 +278,25 @@ export function CheckoutClient() {
         )}`,
         { signal: controller.signal }
       )
-        .then((r) => r.json())
+        .then((r) => {
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          return r.json();
+        })
         .then((d) => {
           if (Array.isArray(d)) {
-            if (d.length > 0) cachedCitiesByProv.set(provId, d);
+            const isFallbackDummy = d.length > 0 && d[0]?.id === "1" && d[0]?.city_name === "Surabaya" && d.length === 8;
+            if (d.length > 0 && !isFallbackDummy) cachedCitiesByProv.set(provId, d);
             setCities(d);
           }
         })
         .catch((err) => {
           if (err?.name !== "AbortError") console.warn("Fetch cities notice:", err);
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setLoadingCities(false);
         });
+    } else {
+      setLoadingCities(false);
     }
   };
 
@@ -282,11 +309,13 @@ export function CheckoutClient() {
     if (city && selectedProvince) {
       const cachedSub = cachedSubdistrictsByCity.get(cityId);
       if (cachedSub) {
+        setLoadingSubdistricts(false);
         setSubdistricts(cachedSub);
         return;
       }
       const controller = new AbortController();
       subdistrictsAbortRef.current = controller;
+      setLoadingSubdistricts(true);
       const provName = selectedProvince.province || selectedProvince.name || "";
       const cityName = city.city_name || city.name || "";
       fetch(
@@ -295,16 +324,25 @@ export function CheckoutClient() {
         )}&province_name=${encodeURIComponent(provName)}&city_name=${encodeURIComponent(cityName)}`,
         { signal: controller.signal }
       )
-        .then((r) => r.json())
+        .then((r) => {
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          return r.json();
+        })
         .then((d) => {
           if (Array.isArray(d)) {
-            if (d.length > 0) cachedSubdistrictsByCity.set(cityId, d);
+            const isFallbackDummy = d.length > 0 && d[0]?.id === "k1";
+            if (d.length > 0 && !isFallbackDummy) cachedSubdistrictsByCity.set(cityId, d);
             setSubdistricts(d);
           }
         })
         .catch((err) => {
           if (err?.name !== "AbortError") console.warn("Fetch subdistricts notice:", err);
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setLoadingSubdistricts(false);
         });
+    } else {
+      setLoadingSubdistricts(false);
     }
   };
 
@@ -314,8 +352,10 @@ export function CheckoutClient() {
 
   // Auto calculate ongkir (with immediate regional floor update so rates never stay at default Rp12.000)
   useEffect(() => {
-    if (deliveryMethod !== "courier") return;
-    if (!selectedProvince || !cityDistrict || !selectedKecamatan) return;
+    if (deliveryMethod !== "courier" || !selectedProvince || !cityDistrict || !selectedKecamatan) {
+      setCalculatingOngkir(false);
+      return;
+    }
 
     const provName = String(selectedProvince?.province || selectedProvince?.name || "");
     const cityName = String(cityDistrict?.city_name || cityDistrict?.name || "");
@@ -383,6 +423,7 @@ export function CheckoutClient() {
 
     submittingRef.current = true;
     setSubmitting(true);
+    let navigatedToOrder = false;
 
     try {
       const cleanName = customerName.trim().slice(0, 150);
@@ -510,17 +551,20 @@ export function CheckoutClient() {
         clearCart();
       }
 
+      navigatedToOrder = true;
       router.push(`/orders/${orderIdToUse}`);
     } catch (err) {
       console.error("Order submission error:", err);
       alert("Terjadi kesalahan saat memproses pesanan. Silakan coba lagi.");
     } finally {
-      submittingRef.current = false;
-      setSubmitting(false);
+      if (!navigatedToOrder) {
+        submittingRef.current = false;
+        setSubmitting(false);
+      }
     }
   };
 
-  if (loadingDirectProduct) {
+  if (loadingDirectProduct && cartItems.length === 0) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[var(--background)] text-[var(--foreground)] font-sans">
         <div className="flex items-center gap-3 text-sm font-semibold">
@@ -725,11 +769,11 @@ export function CheckoutClient() {
                           required
                           value={cityDistrict?.city_id || cityDistrict?.id || ""}
                           onChange={(e) => handleCityChange(e.target.value)}
-                          disabled={!selectedProvince || cities.length === 0}
+                          disabled={!selectedProvince || loadingCities || cities.length === 0}
                           className="w-full bg-[var(--background)] border border-[var(--border)] rounded-xl px-3 py-2.5 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[var(--foreground)] transition-colors appearance-none cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                         >
                           <option value="" disabled>
-                            Pilih Kota/Kab...
+                            {loadingCities ? "Memuat kota..." : "Pilih Kota/Kab..."}
                           </option>
                           {cities.map((c) => {
                             const id = c.city_id || c.id || "";
@@ -753,11 +797,11 @@ export function CheckoutClient() {
                             const dist = subdistricts.find((d) => d.id === e.target.value);
                             setSelectedKecamatan(dist || null);
                           }}
-                          disabled={!cityDistrict || subdistricts.length === 0}
+                          disabled={!cityDistrict || loadingSubdistricts || subdistricts.length === 0}
                           className="w-full bg-[var(--background)] border border-[var(--border)] rounded-xl px-3 py-2.5 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[var(--foreground)] transition-colors appearance-none cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                         >
                           <option value="" disabled>
-                            Pilih Kecamatan...
+                            {loadingSubdistricts ? "Memuat kecamatan..." : "Pilih Kecamatan..."}
                           </option>
                           {subdistricts.map((k) => (
                             <option key={k.id} value={k.id}>
